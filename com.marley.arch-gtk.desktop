@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=arch-gtk
+Comment=GTK4/Libadwaita system settings and telemetry hub for Arch Linux
+Exec=arch-gtk
+Icon=com.marley.arch-gtk
+Terminal=false
+Type=Application
+Categories=Settings;HardwareSettings;DesktopSettings;GTK;
+Keywords=arch;settings;internet;network;ethernet;wifi;dns;vpn;bluetooth;audio;sound;volume;pipewire;displays;monitors;wallpaper;background;appearance;themes;icons;cursor;fonts;input;mouse;keyboard;touchpad;storage;drives;disks;usb;power;battery;users;hostname;shell;apps;startup;time;clock;timezone;firewall;ufw;services;systemd;pacman;updates;system;fetch;hardware;stats;
+StartupNotify=true
+StartupWMClass=com.marley.arch-gtk

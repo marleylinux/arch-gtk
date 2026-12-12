@@ -1,0 +1,114 @@
+"""Shared interactive terminal package installer helper for missing optional tools."""
+import logging
+import os
+import re
+import shutil
+import subprocess
+
+from gi.repository import Gtk
+
+log = logging.getLogger(__name__)
+
+_SAFE_PKG_RE = re.compile(r"^[a-zA-Z0-9@._+-]{1,64}$")
+_SAFE_SVC_RE = re.compile(r"^[a-zA-Z0-9@._-]{1,64}$")
+
+
+def launch_in_terminal(cmd_str: str) -> tuple[bool, str]:
+    """Open an interactive terminal running a shell command so prompts are never bypassed."""
+    shell_script = f'{cmd_str}; echo ""; read -p "Done. Press Enter to close..."'
+
+    known = {
+        "ptyxis": ["ptyxis", "--", "bash", "-c", shell_script],
+        "ghostty": ["ghostty", "-e", "bash", "-c", shell_script],
+        "kitty": ["kitty", "bash", "-c", shell_script],
+        "alacritty": ["alacritty", "-e", "bash", "-c", shell_script],
+        "foot": ["foot", "bash", "-c", shell_script],
+        "konsole": ["konsole", "-e", "bash", "-c", shell_script],
+        "kgx": ["kgx", "--", "bash", "-c", shell_script],
+        "gnome-terminal": ["gnome-terminal", "--", "bash", "-c", shell_script],
+        "wezterm": ["wezterm", "start", "--", "bash", "-c", shell_script],
+        "xfce4-terminal": ["xfce4-terminal", "-x", "bash", "-c", shell_script],
+        "xterm": ["xterm", "-e", "bash", "-c", shell_script],
+    }
+
+    order = list(known.keys())
+    user_term_raw = (os.environ.get("TERMINAL") or "").strip()
+    user_term = os.path.basename(user_term_raw)
+    if user_term in known:
+        order.remove(user_term)
+        order.insert(0, user_term)
+    elif user_term_raw and shutil.which(user_term_raw):
+        known[user_term_raw] = [user_term_raw, "-e", "bash", "-c", shell_script]
+        order.insert(0, user_term_raw)
+
+    for binary in order:
+        if shutil.which(binary):
+            try:
+                subprocess.Popen(known[binary], start_new_session=True)
+                return True, f"Opened {binary} running `{cmd_str}`"
+            except Exception as e:
+                log.warning("Failed to launch %s: %s", binary, e)
+
+    return False, f"No terminal emulator found — run `{cmd_str}` manually."
+
+
+def build_install_command(packages: list[str], enable_service: str | None = None) -> tuple[bool, str]:
+    """Build a safe interactive package install command for Arch (with dnf/apt fallback)."""
+    clean_pkgs = [p.strip() for p in packages if p.strip() and _SAFE_PKG_RE.match(p.strip())]
+    if not clean_pkgs:
+        return False, "Invalid package name"
+
+    pkg_str = " ".join(clean_pkgs)
+    if shutil.which("pacman"):
+        cmd = f"sudo pacman -S --needed {pkg_str}"
+    elif shutil.which("dnf"):
+        cmd = f"sudo dnf install {pkg_str}"
+    elif shutil.which("apt"):
+        cmd = f"sudo apt install {pkg_str}"
+    else:
+        return False, f"Install {pkg_str} using your distribution's package manager."
+
+    if enable_service:
+        svc = enable_service.strip()
+        if _SAFE_SVC_RE.match(svc) and shutil.which("systemctl"):
+            cmd += f" && sudo systemctl enable --now {svc}"
+
+    return True, cmd
+
+
+def launch_package_install(packages: list[str], enable_service: str | None = None) -> tuple[bool, str]:
+    """Open the user's terminal interactively to install missing optional package(s)."""
+    ok, cmd = build_install_command(packages, enable_service=enable_service)
+    if not ok:
+        return False, cmd
+    return launch_in_terminal(cmd)
+
+
+def make_install_button(
+    app,
+    label: str,
+    packages: list[str],
+    *,
+    enable_service: str | None = None,
+    suggested: bool = True,
+) -> Gtk.Button:
+    """Create a clean pill button that launches an interactive terminal install for missing packages."""
+    btn = Gtk.Button()
+    inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    inner.append(Gtk.Image.new_from_icon_name("system-software-install-symbolic"))
+    inner.append(Gtk.Label(label=label))
+    btn.set_child(inner)
+    btn.add_css_class("suggested-action" if suggested else "net-action-btn")
+    btn.add_css_class("pill")
+    btn.set_valign(Gtk.Align.CENTER)
+
+    ok, cmd_preview = build_install_command(packages, enable_service=enable_service)
+    if ok:
+        btn.set_tooltip_text(f"Open terminal running `{cmd_preview}`")
+
+    def on_clicked(_b):
+        _ok, msg = launch_package_install(packages, enable_service=enable_service)
+        app._show_toast(msg)
+
+    btn.connect("clicked", on_clicked)
+    return btn

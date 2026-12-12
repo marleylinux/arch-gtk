@@ -1,0 +1,132 @@
+"""Shared constants, defaults, and theme palettes for arch-gtk."""
+import os
+
+APP_ID = "com.marley.arch-gtk"
+APP_NAME = "arch-gtk"
+APP_VER = "1.0.0"
+REPO_URL = "https://github.com/marleylinux/arch-gtk"
+ISSUE_URL = f"{REPO_URL}/issues"
+
+# Single source of truth for Overview rows and Settings toggles:
+# (stat_key, overview_label, settings_title, default_visible)
+OVERVIEW_FIELDS = [
+    ("os_pretty", "OS", "OS Information", True),
+    ("host", "Host", "Hardware Host", True),
+    ("kernel", "Kernel", "Kernel Version", True),
+    ("uptime", "Uptime", "System Uptime", True),
+    ("packages", "Packages", "Installed Packages", True),
+    ("shell", "Shell", "Shell Information", True),
+    ("de", "DE", "Desktop Environment", True),
+    ("wm", "WM", "Window Manager", True),
+    ("terminal", "Terminal", "Active Terminal", True),
+    ("cpu_model", "CPU", "Processor Model", True),
+    ("cpu_cores", "Cores", "CPU Cores Info", True),
+    ("cpu_governor", "CPU Governor", "CPU Governor", False),
+    ("cpu_driver", "CPU Driver", "CPU Driver", False),
+    ("gpus", "GPU", "Graphics Card (GPU)", True),
+    ("mem_str", "Memory", "RAM Utilization", True),
+    ("swap_str", "Swap", "Swap Memory", False),
+    ("disk_str", "Disk", "Disk Space Utilization", True),
+    ("battery_str", "Battery", "Battery Status", True),
+    ("process_count", "Processes", "Process Count", False),
+    ("load_avg", "Load Average", "Load Average", False),
+    ("local_ip", "Local IP", "Local IP Address", True),
+]
+
+DEFAULT_SHOW_ITEMS = {key: default for key, _, _, default in OVERVIEW_FIELDS}
+
+THEME_PALETTES = {
+    "default": {
+        "accent": None,
+        "cpu_fg": "#4cc9f0",
+        "cpu_bg": "rgba(76, 201, 240, 0.12)",
+        "gpu_fg": "#f72585",
+        "gpu_bg": "rgba(247, 37, 133, 0.12)",
+    },
+    "ryzen": {
+        "accent": "#ff3b30",
+        "cpu_fg": "#ffd60a",
+        "cpu_bg": "rgba(255, 214, 10, 0.12)",
+        "gpu_fg": "#30d158",
+        "gpu_bg": "rgba(48, 209, 88, 0.12)",
+    },
+    "geforce": {
+        "accent": "#76ff03",
+        "cpu_fg": "#00e5ff",
+        "cpu_bg": "rgba(0, 229, 255, 0.12)",
+        "gpu_fg": "#ff4081",
+        "gpu_bg": "rgba(255, 64, 129, 0.12)",
+    },
+    "intel": {
+        "accent": "#0071e3",
+        "cpu_fg": "#ffea00",
+        "cpu_bg": "rgba(255, 234, 0, 0.12)",
+        "gpu_fg": "#00ff41",
+        "gpu_bg": "rgba(0, 255, 65, 0.12)",
+    },
+    "arch": {
+        "accent": "#1793d1",
+        "cpu_fg": "#bf5af2",
+        "cpu_bg": "rgba(191, 90, 242, 0.12)",
+        "gpu_fg": "#ff9f0a",
+        "gpu_bg": "rgba(255, 159, 10, 0.12)",
+    },
+    "saints": {
+        "accent": "#af52de",
+        "cpu_fg": "#ff3700",
+        "cpu_bg": "rgba(255, 55, 0, 0.12)",
+        "gpu_fg": "#5eebff",
+        "gpu_bg": "rgba(94, 235, 255, 0.12)",
+    },
+    "noctua": {
+        "accent": "#9c6644",
+        "cpu_fg": "#e63946",
+        "cpu_bg": "rgba(230, 57, 70, 0.12)",
+        "gpu_fg": "#a8dadc",
+        "gpu_bg": "rgba(168, 218, 220, 0.12)",
+    },
+}
+
+
+def detect_full_de_settings() -> str:
+    """Return the native settings app name on full DEs, or empty string on standalone WMs."""
+    if (
+        os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        or os.environ.get("SWAYSOCK")
+        or os.environ.get("NIRI_SOCKET")
+        or os.environ.get("I3SOCK")
+        or os.environ.get("WAYFIRE_CONFIG_FILE")
+    ):
+        return ""
+    desktop = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
+    for token, label in (
+        ("gnome", "GNOME Settings"),
+        ("ubuntu", "GNOME Settings"),
+        ("kde", "KDE System Settings"),
+        ("plasma", "KDE System Settings"),
+        ("xfce", "XFCE Settings"),
+        ("cinnamon", "Cinnamon Settings"),
+        ("mate", "MATE Control Center"),
+        ("budgie", "Budgie Control Center"),
+        ("cosmic", "COSMIC Settings"),
+        ("lxqt", "LXQt Configuration Center"),
+    ):
+        if token in desktop:
+            return label
+    return ""
+
+
+def make_default_ui_settings() -> dict:
+    return {
+        "theme": "default",
+        "refresh_interval": 2000,
+        "custom_username": "",
+        "custom_hostname": "",
+        "show_logo": True,
+        "show_palette": True,
+        "audio_over_amplification": False,
+        "clock_24h": True,
+        "sidebar_expanded": [],
+        "wallpaper_folder": "",
+        "show_items": dict(DEFAULT_SHOW_ITEMS),
+    }
