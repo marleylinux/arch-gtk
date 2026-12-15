@@ -1028,14 +1028,27 @@ class ArchMaintPageController:
         if not orphans or self._removing_orphans:
             return
 
-        preview = ", ".join(orphans[:15])
-        if len(orphans) > 15:
-            preview += f", … (+{len(orphans) - 15} more)"
-
         dialog = Adw.AlertDialog.new(
             f"Remove {len(orphans)} Orphan Package(s)?",
-            f"This runs `pacman -Rns` via Polkit to remove these unneeded dependencies:\n\n{preview}",
+            "This runs `pacman -Rns` via Polkit to remove all of the unneeded dependencies listed below:",
         )
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_propagate_natural_height(True)
+        scrolled.set_max_content_height(240)
+
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        for pkg in orphans:
+            row = Adw.ActionRow()
+            row.set_use_markup(False)
+            row.set_title(pkg)
+            listbox.append(row)
+        scrolled.set_child(listbox)
+        dialog.set_extra_child(scrolled)
+
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("remove", "Remove Orphans")
         dialog.set_default_response("cancel")
