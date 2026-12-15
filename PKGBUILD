@@ -20,7 +20,7 @@ optdepends=(
   'reflector: Optional mirrorlist refresh button on the Arch Updates tab'
 )
 source=("$pkgname-$pkgver-$pkgrel.tar.gz::https://github.com/marleylinux/arch-gtk/archive/refs/tags/v${pkgver}-${pkgrel}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('6403913a6c8658e4496d4c5f28b15acd736859634f75220867f1afeb3db5faa2')
 
 package() {
   cd "$srcdir/$pkgname-$pkgver-$pkgrel"

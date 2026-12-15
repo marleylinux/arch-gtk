@@ -21,6 +21,6 @@ pkgbase = arch-gtk
 	optdepends = pacman-contrib: Safe update checks (checkupdates) and cache cleaning (paccache) on the Arch Updates tab
 	optdepends = reflector: Optional mirrorlist refresh button on the Arch Updates tab
 	source = arch-gtk-1.0.1-2.tar.gz::https://github.com/marleylinux/arch-gtk/archive/refs/tags/v1.0.1-2.tar.gz
-	sha256sums = SKIP
+	sha256sums = 6403913a6c8658e4496d4c5f28b15acd736859634f75220867f1afeb3db5faa2
 
 pkgname = arch-gtk
