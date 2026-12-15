@@ -3,7 +3,7 @@ import os
 
 APP_ID = "com.marley.arch-gtk"
 APP_NAME = "arch-gtk"
-APP_VER = "1.0.0"
+APP_VER = "1.0.1"
 REPO_URL = "https://github.com/marleylinux/arch-gtk"
 ISSUE_URL = f"{REPO_URL}/issues"
 
@@ -99,17 +99,20 @@ def detect_full_de_settings() -> str:
     ):
         return ""
     desktop = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
+    desktop_tokens = {t.strip() for t in desktop.split(":") if t.strip()}
+    if desktop_tokens & {"hyprland", "sway", "niri", "river", "wayfire", "labwc", "dwl", "i3", "bspwm", "dwm", "awesome", "qtile"}:
+        return ""
     for token, label in (
-        ("gnome", "GNOME Settings"),
-        ("ubuntu", "GNOME Settings"),
-        ("kde", "KDE System Settings"),
-        ("plasma", "KDE System Settings"),
-        ("xfce", "XFCE Settings"),
+        ("budgie", "Budgie Control Center"),
         ("cinnamon", "Cinnamon Settings"),
         ("mate", "MATE Control Center"),
-        ("budgie", "Budgie Control Center"),
+        ("xfce", "XFCE Settings"),
         ("cosmic", "COSMIC Settings"),
         ("lxqt", "LXQt Configuration Center"),
+        ("kde", "KDE System Settings"),
+        ("plasma", "KDE System Settings"),
+        ("gnome", "GNOME Settings"),
+        ("ubuntu", "GNOME Settings"),
     ):
         if token in desktop:
             return label

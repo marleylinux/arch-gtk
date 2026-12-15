@@ -32,6 +32,13 @@ _STR_TO_TRANSFORM = {
     "inverted": 2,
     "270": 3,
     "right": 3,
+    "flipped": 0,
+    "flipped-90": 1,
+    "flipped90": 1,
+    "flipped-180": 2,
+    "flipped180": 2,
+    "flipped-270": 3,
+    "flipped270": 3,
 }
 _TRANSFORM_TO_WLR_STR = {0: "normal", 1: "90", 2: "180", 3: "270"}
 
@@ -173,11 +180,22 @@ def _lua_quote(s: str) -> str:
 
 
 def _write_file_atomic(path: str, content: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    with open(tmp_path, "w") as f:
-        f.write(content)
-    os.replace(tmp_path, path)
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{target}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, target)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def _validate_monitors(monitors: list[dict]) -> tuple[bool, str]:
@@ -198,12 +216,15 @@ def _validate_monitors(monitors: list[dict]) -> tuple[bool, str]:
 
 
 def reflow_contiguous_positions(monitors: list[dict]) -> None:
-    """Keep multi-monitor enabled layouts contiguous (no gaps/overlaps) when sizes or scales change."""
+    """Keep 1D multi-monitor enabled layouts contiguous (no gaps/overlaps) when sizes or scales change."""
     enabled = [m for m in monitors if m.get("enabled", True) and not m.get("mirror_of")]
     if len(enabled) <= 1:
         return
     xs = [m["x"] for m in enabled]
     ys = [m["y"] for m in enabled]
+    # Preserve custom 2D layouts on 3+ monitors instead of flattening them onto one axis
+    if len(enabled) > 2 and len(set(ys)) > 1 and len(set(xs)) > 1:
+        return
     horizontal = (max(xs) - min(xs)) >= (max(ys) - min(ys))
     if horizontal:
         ordered = sorted(enabled, key=lambda m: (m["x"], m["y"]))
@@ -228,7 +249,17 @@ def _ensure_include_line(main_conf: str, check_tokens: tuple[str, ...], append_b
     try:
         with open(main_conf, "r", errors="replace") as f:
             content = f.read()
-        if any(tok in content for tok in check_tokens):
+        is_kdl = main_conf.endswith(".kdl")
+        comment_prefix = "--" if main_conf.endswith(".lua") else ("//" if is_kdl else "#")
+        active_lines = []
+        for ln in content.splitlines():
+            s = ln.strip()
+            if not s or s.startswith(comment_prefix):
+                continue
+            if is_kdl and s.startswith("/-"):
+                continue
+            active_lines.append(s.split(comment_prefix, 1)[0])
+        if any(tok in ln for ln in active_lines for tok in check_tokens):
             return False
         if main_conf.endswith(".lua"):
             non_empty = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("--")]
@@ -279,8 +310,8 @@ def format_hyprland_line(mon: dict) -> str:
         rule += f",transform,{int(mon['transform'])}"
     if mon.get("mirror_of"):
         rule += f",mirror,{mon['mirror_of']}"
-    if mon.get("supports_vrr") and mon.get("vrr"):
-        rule += ",vrr,1"
+    if mon.get("supports_vrr"):
+        rule += ",vrr,1" if mon.get("vrr") else ",vrr,0"
     return rule
 
 
@@ -307,11 +338,20 @@ class HyprlandBackend:
         self._uses_lua = False
         return False
 
+    def _uses_lua_config_file(self) -> bool:
+        lua_conf = os.path.expanduser("~/.config/hypr/hyprland.lua")
+        legacy_conf = os.path.expanduser("~/.config/hypr/hyprland.conf")
+        if os.path.exists(lua_conf):
+            return True
+        if os.path.exists(legacy_conf):
+            return False
+        return self._detect_lua_mode()
+
     @property
     def save_label(self) -> str:
         return (
             "Save to ~/.config/hypr/monitors.lua"
-            if self._detect_lua_mode()
+            if self._uses_lua_config_file()
             else "Save to ~/.config/hypr/monitors.conf"
         )
 
@@ -352,7 +392,10 @@ class HyprlandBackend:
         if not ok_v:
             return False, err_v
 
-        ordered = sorted(monitors, key=lambda m: not m.get("enabled", True))
+        ordered = sorted(
+            monitors,
+            key=lambda m: (not m.get("enabled", True), bool(m.get("mirror_of"))),
+        )
         use_lua = self._detect_lua_mode()
 
         for mon in ordered:
@@ -373,12 +416,12 @@ class HyprlandBackend:
         return True, ""
 
     def format_config_snippet(self, monitors: list[dict]) -> str:
-        if self._detect_lua_mode():
+        if self._uses_lua_config_file():
             return "\n".join(format_hyprland_lua(m) for m in monitors)
         return "\n".join(format_hyprland_line(m) for m in monitors)
 
     def _saved_file_path(self) -> str:
-        if self._detect_lua_mode():
+        if self._uses_lua_config_file():
             return os.path.expanduser("~/.config/hypr/monitors.lua")
         return os.path.expanduser("~/.config/hypr/monitors.conf")
 
@@ -387,7 +430,7 @@ class HyprlandBackend:
         if not ok_v:
             return False, err_v
 
-        is_lua = self._detect_lua_mode()
+        is_lua = self._uses_lua_config_file()
         path = self._saved_file_path()
         if is_lua:
             header = "-- Generated by arch-gtk (display settings)\n"
@@ -436,16 +479,16 @@ def _parse_sway_outputs(raw_list: list[dict]) -> list[dict]:
         for idx, m in enumerate(item.get("modes") or []):
             if not isinstance(m, dict):
                 continue
-            w = int(m.get("width", 0))
-            h = int(m.get("height", 0))
-            raw_r = float(m.get("refresh", 60000))
+            w = int(m.get("width") or 0)
+            h = int(m.get("height") or 0)
+            raw_r = float(m.get("refresh") or 60000)
             hz = raw_r / 1000.0 if raw_r > 1000 else raw_r
             modes.append({"id": f"{w}x{h}@{hz:.2f}", "width": w, "height": h, "refresh_hz": hz, "preferred": idx == 0})
 
         cur = item.get("current_mode") or {}
-        cur_w = int(cur.get("width", 0))
-        cur_h = int(cur.get("height", 0))
-        cur_raw = float(cur.get("refresh", 60000))
+        cur_w = int(cur.get("width") or 0)
+        cur_h = int(cur.get("height") or 0)
+        cur_raw = float(cur.get("refresh") or 60000)
         cur_hz = cur_raw / 1000.0 if cur_raw > 1000 else cur_raw
 
         deduped = _dedupe_sort_modes(modes)
@@ -453,7 +496,7 @@ def _parse_sway_outputs(raw_list: list[dict]) -> list[dict]:
             cur_w, cur_h, cur_hz = deduped[0]["width"], deduped[0]["height"], deduped[0]["refresh_hz"]
 
         rect = item.get("rect") or {}
-        raw_scale = float(item.get("scale", 1.0))
+        raw_scale = float(item.get("scale") or 1.0)
         scale = round(raw_scale, 2) if raw_scale > 0 else 1.0
         t_str = str(item.get("transform") or "normal").lower()
         vrr_status = str(item.get("adaptive_sync_status") or "").lower()
@@ -463,8 +506,8 @@ def _parse_sway_outputs(raw_list: list[dict]) -> list[dict]:
             "description": desc,
             "enabled": bool(item.get("active", True)),
             "primary": bool(item.get("focused", False)),
-            "x": int(rect.get("x", 0)),
-            "y": int(rect.get("y", 0)),
+            "x": int(rect.get("x") or 0),
+            "y": int(rect.get("y") or 0),
             "width": cur_w or 1920,
             "height": cur_h or 1080,
             "refresh_hz": cur_hz or 60.0,
@@ -721,6 +764,11 @@ class NiriBackend:
                 with open(main_conf, "r", errors="replace") as f:
                     orig_main = f.read()
 
+            orig_monitors = None
+            if os.path.isfile(path):
+                with open(path, "r", errors="replace") as f:
+                    orig_monitors = f.read()
+
             _write_file_atomic(
                 path,
                 "// Generated by arch-gtk (display settings)\n" + self.format_config_snippet(monitors) + "\n",
@@ -734,11 +782,16 @@ class NiriBackend:
                 if link_main
                 else False
             )
-            if linked and shutil.which("niri"):
+            if shutil.which("niri") and os.path.isfile(main_conf):
                 ok_val, err_val = _run_cmd(["niri", "validate"], timeout=4.0)
-                if not ok_val and orig_main is not None:
-                    _write_file_atomic(main_conf, orig_main)
-                    return False, f"Niri config validation failed (reverted config.kdl): {err_val}"
+                if not ok_val:
+                    if linked and orig_main is not None:
+                        _write_file_atomic(main_conf, orig_main)
+                    if orig_monitors is not None:
+                        _write_file_atomic(path, orig_monitors)
+                    elif os.path.exists(path):
+                        os.remove(path)
+                    return False, f"Niri config validation failed (reverted changes): {err_val}"
             if linked:
                 return True, "Saved monitors.kdl and linked in config.kdl"
             return True, f"Saved to {path}"
@@ -765,9 +818,9 @@ def _parse_wlr_randr_monitors(raw_list: list[dict]) -> list[dict]:
         for m in item.get("modes") or []:
             if not isinstance(m, dict):
                 continue
-            w = int(m.get("width", 0))
-            h = int(m.get("height", 0))
-            hz = float(m.get("refresh", 60.0))
+            w = int(m.get("width") or 0)
+            h = int(m.get("height") or 0)
+            hz = float(m.get("refresh") or 60.0)
             if m.get("current"):
                 cur_w, cur_h, cur_hz = w, h, hz
             modes.append({
@@ -784,21 +837,31 @@ def _parse_wlr_randr_monitors(raw_list: list[dict]) -> list[dict]:
 
         pos = item.get("position") or {}
         t_str = str(item.get("transform") or "normal").lower()
+        raw_as = item.get("adaptive_sync")
+        if isinstance(raw_as, str):
+            vrr_enabled = raw_as.strip().lower() in ("enabled", "true", "on", "1")
+            supports_vrr = raw_as.strip().lower() in ("enabled", "disabled", "true", "false", "on", "off")
+        elif isinstance(raw_as, bool):
+            vrr_enabled = raw_as
+            supports_vrr = True
+        else:
+            vrr_enabled = False
+            supports_vrr = False
 
         monitors.append({
             "name": name,
             "description": desc,
             "enabled": bool(item.get("enabled", True)),
             "primary": False,
-            "x": int(pos.get("x", 0)),
-            "y": int(pos.get("y", 0)),
+            "x": int(pos.get("x") or 0),
+            "y": int(pos.get("y") or 0),
             "width": cur_w or 1920,
             "height": cur_h or 1080,
             "refresh_hz": cur_hz or 60.0,
-            "scale": round(float(item.get("scale", 1.0)), 2),
+            "scale": round(float(item.get("scale") or 1.0), 2),
             "transform": _STR_TO_TRANSFORM.get(t_str, 0),
-            "vrr": bool(item.get("adaptive_sync", False)),
-            "supports_vrr": "adaptive_sync" in item,
+            "vrr": vrr_enabled,
+            "supports_vrr": supports_vrr,
             "modes": deduped,
             "mirror_of": "",
         })
@@ -1021,6 +1084,7 @@ class GdkFallbackBackend:
     can_apply = False
     can_save_file = False
     supports_mirror = False
+    requires_main_thread = True
 
     def get_monitors(self) -> tuple[bool, list[dict], str]:
         display = Gdk.Display.get_default()
@@ -1031,6 +1095,9 @@ class GdkFallbackBackend:
         for i in range(glist.get_n_items()):
             gm = glist.get_item(i)
             geom = gm.get_geometry()
+            scale = float(gm.get_scale_factor() or 1)
+            phys_w = int(round(geom.width * scale))
+            phys_h = int(round(geom.height * scale))
             hz = (gm.get_refresh_rate() / 1000.0) if gm.get_refresh_rate() > 0 else 60.0
             conn = gm.get_connector() or f"Display-{i + 1}"
             desc = gm.get_description() or gm.get_model() or conn
@@ -1041,14 +1108,14 @@ class GdkFallbackBackend:
                 "primary": i == 0,
                 "x": geom.x,
                 "y": geom.y,
-                "width": geom.width,
-                "height": geom.height,
+                "width": phys_w,
+                "height": phys_h,
                 "refresh_hz": hz,
-                "scale": float(gm.get_scale_factor() or 1),
+                "scale": scale,
                 "transform": 0,
                 "vrr": False,
                 "supports_vrr": False,
-                "modes": [{"id": f"{geom.width}x{geom.height}@{hz:.2f}", "width": geom.width, "height": geom.height, "refresh_hz": hz, "preferred": True}],
+                "modes": [{"id": f"{phys_w}x{phys_h}@{hz:.2f}", "width": phys_w, "height": phys_h, "refresh_hz": hz, "preferred": True}],
                 "mirror_of": "",
             })
         return True, monitors, ""
@@ -1085,9 +1152,6 @@ def detect_backend():
 
     if not is_wayland and (session_type == "x11" or os.environ.get("DISPLAY")) and shutil.which("xrandr"):
         return XrandrBackend()
-
-    if not is_wayland and shutil.which("wlr-randr"):
-        return WlrRandrBackend()
 
     return GdkFallbackBackend()
 

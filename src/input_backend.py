@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -47,9 +48,12 @@ DEFAULT_INPUT = {
 }
 
 
+_TOUCHPAD_KEYWORDS = ("touchpad", "trackpad", "synaptics", "elan", "bcm5974", "appletouch")
+
+
 def _run_cmd(args: list[str], timeout: float = 5.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
         if res.returncode == 0:
             return True, res.stdout
         return False, (res.stderr or res.stdout).strip()
@@ -62,20 +66,28 @@ def has_touchpad() -> bool:
     try:
         with open("/proc/bus/input/devices", "r", errors="replace") as f:
             txt = f.read().lower()
-        return any(
-            kw in txt
-            for kw in ("touchpad", "trackpad", "synaptics", "elan", "bcm5974", "appletouch")
-        )
+        return any(kw in txt for kw in _TOUCHPAD_KEYWORDS)
     except OSError:
         return False
 
 
 def _atomic_write(path: str, content: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w") as f:
-        f.write(content)
-    os.replace(tmp, path)
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{target}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, target)
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
 
 
 def _clean_layout(raw: str) -> str:
@@ -87,8 +99,22 @@ def _is_hyprland_lua() -> bool:
 
 
 def _is_proc_running(proc_name: str) -> bool:
-    ok, _ = _run_cmd(["pgrep", "-x", proc_name], timeout=1.5)
+    ok, _ = _run_cmd(["pgrep", "-u", str(os.getuid()), "-x", proc_name], timeout=1.5)
     return ok
+
+
+def _has_active_token(content: str, token: str, comment_prefix: str) -> bool:
+    is_kdl = comment_prefix == "//"
+    for line in content.splitlines():
+        s = line.strip()
+        if not s or s.startswith(comment_prefix):
+            continue
+        if is_kdl and s.startswith("/-"):
+            continue
+        code = s.split(comment_prefix, 1)[0]
+        if token in code:
+            return True
+    return False
 
 
 def _detect_compositor() -> str:
@@ -182,7 +208,9 @@ def _detect_hypr_device_overrides() -> list[dict]:
             continue
         try:
             with open(lua_path, "r", errors="replace") as f:
-                src = f.read()
+                raw_src = f.read()
+            # Strip Lua line comments so commented-out examples are ignored
+            src = "\n".join(ln.split("--", 1)[0] for ln in raw_src.splitlines())
             for m in re.finditer(r"hl\.device\s*\(\s*\{(.*?)\}\s*\)", src, re.DOTALL):
                 body = m.group(1)
                 nm = re.search(r'name\s*=\s*["\']([^"\']+)["\']', body)
@@ -206,7 +234,9 @@ def _detect_hypr_device_overrides() -> list[dict]:
             continue
         try:
             with open(conf_path, "r", errors="replace") as f:
-                src = f.read()
+                raw_src = f.read()
+            # Strip # comments so default Hyprland `# device { name = epic-mouse-v1 }` examples are ignored
+            src = "\n".join(ln.split("#", 1)[0] for ln in raw_src.splitlines())
             for m in re.finditer(r"device\s*\{(.*?)\}", src, re.DOTALL):
                 body = m.group(1)
                 nm = re.search(r"name\s*=\s*([^\n#]+)", body)
@@ -239,7 +269,7 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
     tp_nat = bool(cfg["touchpad_natural_scroll"])
     tp_dwt = bool(cfg["touchpad_dwt"])
     target_device = str(cfg.get("target_device") or "").strip()
-    safe_dev = target_device.replace("\\", "").replace('"', "").replace("\n", "")
+    safe_dev = re.sub(r'[\\"\n\r;\[\]]', "", target_device)
 
     lua_table = (
         "hl.config({\n"
@@ -315,7 +345,10 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
                 if os.path.isfile(main_lua):
                     with open(main_lua, "r", errors="replace") as f:
                         src = f.read()
-                    already_linked = any(tok in src for tok in ("input.lua", 'require("input")', "require('input')"))
+                    already_linked = any(
+                        _has_active_token(src, tok, "--")
+                        for tok in ("input.lua", 'require("input")', "require('input')")
+                    )
                     non_empty = [ln.strip() for ln in src.splitlines() if ln.strip() and not ln.strip().startswith("--")]
                     ends_with_return = bool(non_empty and re.match(r"^return\b", non_empty[-1]))
                     if not already_linked and not ends_with_return:
@@ -357,9 +390,9 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
                 _atomic_write(out_file, conf_txt)
                 main_conf = os.path.join(hypr_dir, "hyprland.conf")
                 if os.path.isfile(main_conf):
-                    with open(main_conf, "r") as f:
+                    with open(main_conf, "r", errors="replace") as f:
                         src = f.read()
-                    if "input.conf" not in src:
+                    if not _has_active_token(src, "input.conf", "#"):
                         _atomic_write(
                             main_conf,
                             src.rstrip() + "\n\n# Input settings managed by arch-gtk\nsource = ~/.config/hypr/input.conf\n",
@@ -385,23 +418,34 @@ def _parse_sway_inputs(devices: list[dict]) -> dict:
         dtype = dev.get("type", "")
         lib = dev.get("libinput") or {}
         if dtype == "pointer" and not got_mouse:
+            found_prop = False
             if isinstance(lib.get("accel_speed"), (int, float)):
+                found_prop = True
                 cfg["sensitivity"] = max(-1.0, min(1.0, round(float(lib["accel_speed"]), 2)))
             if lib.get("accel_profile") in ("flat", "adaptive"):
+                found_prop = True
                 cfg["accel_profile"] = lib["accel_profile"]
             if lib.get("natural_scroll") in ("enabled", "disabled"):
+                found_prop = True
                 cfg["natural_scroll"] = lib["natural_scroll"] == "enabled"
             if lib.get("left_handed") in ("enabled", "disabled"):
+                found_prop = True
                 cfg["left_handed"] = lib["left_handed"] == "enabled"
-            got_mouse = True
+            if found_prop:
+                got_mouse = True
         elif dtype == "touchpad" and not got_tp:
+            found_tp = False
             if lib.get("tap") in ("enabled", "disabled"):
+                found_tp = True
                 cfg["touchpad_tap"] = lib["tap"] == "enabled"
             if lib.get("natural_scroll") in ("enabled", "disabled"):
+                found_tp = True
                 cfg["touchpad_natural_scroll"] = lib["natural_scroll"] == "enabled"
             if lib.get("dwt") in ("enabled", "disabled"):
+                found_tp = True
                 cfg["touchpad_dwt"] = lib["dwt"] == "enabled"
-            got_tp = True
+            if found_tp:
+                got_tp = True
         elif dtype == "keyboard" and not got_kb:
             if isinstance(dev.get("repeat_rate"), int) and 10 <= dev["repeat_rate"] <= 100:
                 cfg["repeat_rate"] = dev["repeat_rate"]
@@ -409,10 +453,18 @@ def _parse_sway_inputs(devices: list[dict]) -> dict:
                 cfg["repeat_delay"] = dev["repeat_delay"]
             active_lay = str(dev.get("xkb_active_layout_name") or "").lower()
             if active_lay:
+                matched_code = None
                 for code, label in KB_LAYOUTS:
-                    if label.lower() == active_lay or label.split("(")[0].strip().lower() in active_lay:
-                        cfg["kb_layout"] = code
+                    if label.lower() == active_lay:
+                        matched_code = code
                         break
+                if matched_code is None:
+                    for code, label in KB_LAYOUTS:
+                        if label.split("(")[0].strip().lower() in active_lay:
+                            matched_code = code
+                            break
+                if matched_code:
+                    cfg["kb_layout"] = matched_code
             got_kb = True
     return cfg
 
@@ -437,7 +489,8 @@ def _read_sway_input() -> dict:
                     s = line.strip()
                     if s.startswith("#"):
                         continue
-                    m = re.match(r'^xkb_layout\s+"?([^"\s,#]+)', s)
+                    code = s.split("#", 1)[0]
+                    m = re.search(r'\bxkb_layout\s+"?([^"\s,#;]+)', code)
                     if m:
                         cfg["kb_layout"] = _clean_layout(m.group(1))
                         return cfg
@@ -507,9 +560,9 @@ def _apply_sway(cfg: dict, save: bool) -> tuple[bool, str]:
             _atomic_write(os.path.join(sway_dir, "input.conf"), conf_txt)
             main_conf = os.path.join(sway_dir, "config")
             if os.path.isfile(main_conf):
-                with open(main_conf, "r") as f:
+                with open(main_conf, "r", errors="replace") as f:
                     src = f.read()
-                if "input.conf" not in src:
+                if not _has_active_token(src, "input.conf", "#"):
                     _atomic_write(
                         main_conf,
                         src.rstrip() + "\n\n# Input settings managed by arch-gtk\ninclude ~/.config/sway/input.conf\n",
@@ -564,13 +617,34 @@ def build_niri_input_kdl(cfg: dict) -> str:
     )
 
 
-def _extract_kdl_block(txt: str, block_name: str) -> str:
-    """Return the uncommented body inside the first `<block_name> { ... }` KDL block."""
-    cleaned_lines = [ln.split("//", 1)[0] for ln in txt.splitlines()]
-    cleaned = "\n".join(cleaned_lines)
-    m = re.search(rf"\b{re.escape(block_name)}\s*\{{", cleaned)
+def _strip_kdl_comments(txt: str) -> str:
+    """Strip /* ... */ block comments, // line comments, and /- slashdash nodes/blocks."""
+    cleaned = re.sub(r"/\*.*?\*/", "", txt, flags=re.DOTALL)
+    no_line_comments = "\n".join(ln.split("//", 1)[0] for ln in cleaned.splitlines())
+    out_lines: list[str] = []
+    skip_depth = 0
+    for ln in no_line_comments.splitlines():
+        s = ln.strip()
+        if skip_depth > 0:
+            skip_depth += ln.count("{") - ln.count("}")
+            if skip_depth < 0:
+                skip_depth = 0
+            continue
+        if s.startswith("/-"):
+            delta = ln.count("{") - ln.count("}")
+            if delta > 0:
+                skip_depth = delta
+            continue
+        out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
+def _extract_kdl_block(txt: str, block_name: str) -> str | None:
+    """Return the uncommented body inside the first active `<block_name> { ... }` KDL block, or None."""
+    cleaned = _strip_kdl_comments(txt)
+    m = re.search(rf"(?m)^\s*{re.escape(block_name)}\s*\{{", cleaned)
     if not m:
-        return ""
+        return None
     start = m.end()
     depth = 1
     i = start
@@ -589,43 +663,52 @@ def _parse_niri_kdl_text(txt: str) -> dict:
     tp_blk = _extract_kdl_block(txt, "touchpad")
     kb_blk = _extract_kdl_block(txt, "keyboard")
 
-    if mouse_blk:
-        m_sens = re.search(r"accel-speed\s+(-?\d+(?:\.\d+)?)", mouse_blk)
+    if mouse_blk is not None:
+        m_sens = re.search(r"(?m)^\s*accel-speed\s+(-?\d+(?:\.\d+)?)", mouse_blk)
         if m_sens:
             cfg["sensitivity"] = max(-1.0, min(1.0, round(float(m_sens.group(1)), 2)))
-        m_prof = re.search(r'accel-profile\s+"(flat|adaptive)"', mouse_blk)
+        m_prof = re.search(r'(?m)^\s*accel-profile\s+"(flat|adaptive)"', mouse_blk)
         if m_prof:
             cfg["accel_profile"] = m_prof.group(1)
         cfg["natural_scroll"] = bool(re.search(r"(?m)^\s*natural-scroll\b", mouse_blk))
         cfg["left_handed"] = bool(re.search(r"(?m)^\s*left-handed\b", mouse_blk))
 
-    if tp_blk:
+    if tp_blk is not None:
         cfg["touchpad_tap"] = bool(re.search(r"(?m)^\s*tap\b", tp_blk))
         cfg["touchpad_natural_scroll"] = bool(re.search(r"(?m)^\s*natural-scroll\b", tp_blk))
         cfg["touchpad_dwt"] = bool(re.search(r"(?m)^\s*dwt\b", tp_blk))
 
-    kb_src = kb_blk or txt
-    m_rate = re.search(r"repeat-rate\s+(\d+)", kb_src)
+    kb_src = kb_blk if kb_blk is not None else _strip_kdl_comments(txt)
+    m_rate = re.search(r"(?m)^\s*repeat-rate\s+(\d+)", kb_src)
     if m_rate:
         cfg["repeat_rate"] = max(10, min(100, int(m_rate.group(1))))
-    m_delay = re.search(r"repeat-delay\s+(\d+)", kb_src)
+    m_delay = re.search(r"(?m)^\s*repeat-delay\s+(\d+)", kb_src)
     if m_delay:
         cfg["repeat_delay"] = max(150, min(1000, int(m_delay.group(1))))
-    m_lay = re.search(r'layout\s+"([^"]+)"', kb_src)
+    m_lay = re.search(r'(?m)^\s*layout\s+"([^"]+)"', kb_src)
     if m_lay:
         cfg["kb_layout"] = _clean_layout(m_lay.group(1).split(",")[0])
     return cfg
 
 
 def _read_niri_input() -> dict:
-    for fname in ("input.kdl", "config.kdl"):
-        path = os.path.expanduser(f"~/.config/niri/{fname}")
+    main_kdl = os.path.expanduser("~/.config/niri/config.kdl")
+    input_kdl = os.path.expanduser("~/.config/niri/input.kdl")
+    input_linked = False
+    if os.path.isfile(main_kdl):
+        try:
+            with open(main_kdl, "r", errors="replace") as f:
+                input_linked = _has_active_token(f.read(), "input.kdl", "//")
+        except OSError:
+            pass
+    order = (input_kdl, main_kdl) if input_linked else (main_kdl, input_kdl)
+    for path in order:
         if not os.path.isfile(path):
             continue
         try:
             with open(path, "r", errors="replace") as f:
                 txt = f.read()
-            if fname == "input.kdl" or _niri_has_input_block(txt):
+            if path == input_kdl or _niri_has_input_block(txt):
                 return _parse_niri_kdl_text(txt)
         except OSError:
             pass
@@ -634,10 +717,9 @@ def _read_niri_input() -> dict:
 
 def _niri_has_input_block(src: str) -> bool:
     """Detect an uncommented top-level `input {` block in Niri's config.kdl."""
-    for line in src.splitlines():
+    cleaned = _strip_kdl_comments(src)
+    for line in cleaned.splitlines():
         stripped = line.strip()
-        if stripped.startswith("//"):
-            continue
         if re.match(r"^input\s*\{", stripped):
             return True
     return False
@@ -649,27 +731,38 @@ def _apply_niri(cfg: dict) -> tuple[bool, str]:
         input_kdl = os.path.join(niri_dir, "input.kdl")
         main_kdl = os.path.join(niri_dir, "config.kdl")
 
+        orig_input = None
+        if os.path.isfile(input_kdl):
+            with open(input_kdl, "r", errors="replace") as f:
+                orig_input = f.read()
+
         _atomic_write(input_kdl, build_niri_input_kdl(cfg))
 
         if os.path.isfile(main_kdl):
             with open(main_kdl, "r", errors="replace") as f:
                 orig_src = f.read()
 
-            if "input.kdl" not in orig_src:
-                # Niri rejects duplicate top-level `input {}` blocks across included files
+            linked_now = False
+            if not _has_active_token(orig_src, "input.kdl", "//"):
                 if _niri_has_input_block(orig_src):
                     return (
                         True,
-                        'Saved ~/.config/niri/input.kdl — your config.kdl already has an input {} block; replace it with `include "input.kdl"` to apply live.',
+                        'Saved ~/.config/niri/input.kdl. Your config.kdl already has an input {} block; replace it with `include "input.kdl"` to apply live.',
                     )
                 new_src = orig_src.rstrip() + '\n\n// Input settings managed by arch-gtk\ninclude "input.kdl"\n'
                 _atomic_write(main_kdl, new_src)
+                linked_now = True
 
-                if shutil.which("niri"):
-                    ok_v, err_v = _run_cmd(["niri", "validate"], timeout=4.0)
-                    if not ok_v:
+            if shutil.which("niri"):
+                ok_v, err_v = _run_cmd(["niri", "validate"], timeout=4.0)
+                if not ok_v:
+                    if linked_now:
                         _atomic_write(main_kdl, orig_src)
-                        return False, f"Niri config validation failed (reverted): {err_v}"
+                    if orig_input is not None:
+                        _atomic_write(input_kdl, orig_input)
+                    elif os.path.exists(input_kdl):
+                        os.remove(input_kdl)
+                    return False, f"Niri config validation failed (reverted): {err_v}"
 
         return True, "Saved ~/.config/niri/input.kdl (Niri reloads automatically)"
     except OSError as e:
@@ -700,30 +793,41 @@ def _read_x11_input() -> dict:
             continue
         props = _parse_xinput_props(out_p)
         if not is_tp and not got_mouse:
+            found_prop = False
             if "libinput Accel Speed" in props:
+                found_prop = True
                 try:
                     cfg["sensitivity"] = max(-1.0, min(1.0, round(float(props["libinput Accel Speed"]), 2)))
                 except ValueError:
                     pass
             if "libinput Accel Profile Enabled" in props:
+                found_prop = True
                 toks = [t.strip() for t in props["libinput Accel Profile Enabled"].split(",")]
                 if len(toks) >= 2 and toks[1] == "1":
                     cfg["accel_profile"] = "flat"
                 elif len(toks) >= 1 and toks[0] == "1":
                     cfg["accel_profile"] = "adaptive"
             if "libinput Natural Scrolling Enabled" in props:
+                found_prop = True
                 cfg["natural_scroll"] = props["libinput Natural Scrolling Enabled"].strip() == "1"
             if "libinput Left Handed Enabled" in props:
+                found_prop = True
                 cfg["left_handed"] = props["libinput Left Handed Enabled"].strip() == "1"
-            got_mouse = True
+            if found_prop:
+                got_mouse = True
         elif is_tp and not got_tp:
+            found_tp = False
             if "libinput Tapping Enabled" in props:
+                found_tp = True
                 cfg["touchpad_tap"] = props["libinput Tapping Enabled"].strip() == "1"
             if "libinput Natural Scrolling Enabled" in props:
+                found_tp = True
                 cfg["touchpad_natural_scroll"] = props["libinput Natural Scrolling Enabled"].strip() == "1"
             if "libinput Disable While Typing Enabled" in props:
+                found_tp = True
                 cfg["touchpad_dwt"] = props["libinput Disable While Typing Enabled"].strip() == "1"
-            got_tp = True
+            if found_tp:
+                got_tp = True
 
     ok_x, out_x = _run_cmd(["xset", "q"], timeout=2.0)
     if ok_x:
@@ -757,7 +861,7 @@ def _xinput_pointer_ids() -> list[tuple[str, bool]]:
             continue
         dev_id = m.group(1)
         low = line.lower()
-        is_tp = any(kw in low for kw in ("touchpad", "trackpad", "synaptics", "elan"))
+        is_tp = any(kw in low for kw in ("touchpad", "trackpad", "synaptics", "elan", "bcm5974", "appletouch"))
         devices.append((dev_id, is_tp))
     return devices
 
@@ -769,21 +873,47 @@ def _apply_x11(cfg: dict) -> tuple[bool, str]:
     delay = max(150, min(1000, int(cfg["repeat_delay"])))
     layout = _clean_layout(cfg.get("kb_layout", "us"))
 
+    any_ok = False
+    last_err = ""
+
+    def _run_track(cmd: list[str], timeout: float = 2.5) -> None:
+        nonlocal any_ok, last_err
+        ok, err = _run_cmd(cmd, timeout=timeout)
+        if ok:
+            any_ok = True
+        elif err:
+            last_err = err
+
     for dev_id, is_tp in _xinput_pointer_ids():
+        ok_p, out_p = _run_cmd(["xinput", "list-props", dev_id], timeout=2.0)
+        if not ok_p:
+            continue
+        props = _parse_xinput_props(out_p)
         if is_tp:
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Tapping Enabled", "1" if cfg["touchpad_tap"] else "0"], timeout=2.0)
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Natural Scrolling Enabled", "1" if cfg["touchpad_natural_scroll"] else "0"], timeout=2.0)
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Disable While Typing Enabled", "1" if cfg["touchpad_dwt"] else "0"], timeout=2.0)
+            if "libinput Tapping Enabled" in props:
+                _run_track(["xinput", "set-prop", dev_id, "libinput Tapping Enabled", "1" if cfg["touchpad_tap"] else "0"])
+            if "libinput Natural Scrolling Enabled" in props:
+                _run_track(["xinput", "set-prop", dev_id, "libinput Natural Scrolling Enabled", "1" if cfg["touchpad_natural_scroll"] else "0"])
+            if "libinput Disable While Typing Enabled" in props:
+                _run_track(["xinput", "set-prop", dev_id, "libinput Disable While Typing Enabled", "1" if cfg["touchpad_dwt"] else "0"])
         else:
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Accel Speed", f"{sens:.2f}"], timeout=2.0)
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Accel Profile Enabled", "0" if is_flat else "1", "1" if is_flat else "0"], timeout=2.0)
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Natural Scrolling Enabled", "1" if cfg["natural_scroll"] else "0"], timeout=2.0)
-            _run_cmd(["xinput", "set-prop", dev_id, "libinput Left Handed Enabled", "1" if cfg["left_handed"] else "0"], timeout=2.0)
+            if "libinput Accel Speed" in props:
+                _run_track(["xinput", "set-prop", dev_id, "libinput Accel Speed", f"{sens:.2f}"])
+            if "libinput Accel Profile Enabled" in props:
+                n_vals = len([t for t in props["libinput Accel Profile Enabled"].split(",") if t.strip()])
+                prof_args = (["0", "1", "0"] if is_flat else ["1", "0", "0"]) if n_vals >= 3 else (["0", "1"] if is_flat else ["1", "0"])
+                _run_track(["xinput", "set-prop", dev_id, "libinput Accel Profile Enabled", *prof_args])
+            if "libinput Natural Scrolling Enabled" in props:
+                _run_track(["xinput", "set-prop", dev_id, "libinput Natural Scrolling Enabled", "1" if cfg["natural_scroll"] else "0"])
+            if "libinput Left Handed Enabled" in props:
+                _run_track(["xinput", "set-prop", dev_id, "libinput Left Handed Enabled", "1" if cfg["left_handed"] else "0"])
 
     if shutil.which("xset"):
-        _run_cmd(["xset", "r", "rate", str(delay), str(rate)], timeout=3.0)
+        _run_track(["xset", "r", "rate", str(delay), str(rate)], timeout=3.0)
     if shutil.which("setxkbmap"):
-        _run_cmd(["setxkbmap", layout], timeout=3.0)
+        _run_track(["setxkbmap", layout], timeout=3.0)
+    if not any_ok:
+        return False, last_err or "Could not apply X11 input settings"
     return True, "Applied mouse & keyboard settings on X11"
 
 
@@ -834,7 +964,7 @@ def _parse_river_script(txt: str) -> dict:
         m = re.search(r"natural-scroll\s+(enabled|disabled)", s)
         if m:
             val = m.group(1) == "enabled"
-            if any(kw in s.lower() for kw in ("touchpad", "trackpad", "synaptics", "elan")):
+            if any(kw in s.lower() for kw in _TOUCHPAD_KEYWORDS):
                 cfg["touchpad_natural_scroll"] = val
             else:
                 cfg["natural_scroll"] = val
@@ -910,19 +1040,19 @@ def _apply_river(cfg: dict, save: bool) -> tuple[bool, str]:
         try:
             script_lines = ["#!/bin/sh", "# Managed by arch-gtk"]
             for dev in pointers:
-                safe_dev = dev.replace('"', '\\"')
+                qdev = shlex.quote(dev)
                 script_lines.extend([
-                    f'riverctl input "{safe_dev}" pointer-accel {sens:.2f}',
-                    f'riverctl input "{safe_dev}" accel-profile {accel}',
-                    f'riverctl input "{safe_dev}" natural-scroll {nat}',
-                    f'riverctl input "{safe_dev}" left-handed {left}',
+                    f"riverctl input {qdev} pointer-accel {sens:.2f}",
+                    f"riverctl input {qdev} accel-profile {accel}",
+                    f"riverctl input {qdev} natural-scroll {nat}",
+                    f"riverctl input {qdev} left-handed {left}",
                 ])
             for dev in touchpads:
-                safe_dev = dev.replace('"', '\\"')
+                qdev = shlex.quote(dev)
                 script_lines.extend([
-                    f'riverctl input "{safe_dev}" tap {tp_tap}',
-                    f'riverctl input "{safe_dev}" natural-scroll {tp_nat}',
-                    f'riverctl input "{safe_dev}" disable-while-typing {tp_dwt}',
+                    f"riverctl input {qdev} tap {tp_tap}",
+                    f"riverctl input {qdev} natural-scroll {tp_nat}",
+                    f"riverctl input {qdev} disable-while-typing {tp_dwt}",
                 ])
             script_lines.append(f"riverctl set-repeat {rate} {delay}")
             script_lines.append(f"riverctl keyboard-layout {layout}")
@@ -996,7 +1126,8 @@ def _patch_ini_section(src: str, section_name: str, updates: dict[str, str]) -> 
     """Update keys inside `[section_name]` while preserving all comments and unrelated sections."""
     lines = src.splitlines()
     out: list[str] = []
-    remaining = dict(updates)
+    remaining = {k.lower(): (k, v) for k, v in updates.items()}
+    seen_keys: set[str] = set()
     found_section = False
     in_section = False
 
@@ -1004,8 +1135,8 @@ def _patch_ini_section(src: str, section_name: str, updates: dict[str, str]) -> 
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             if in_section and remaining:
-                for k, v in remaining.items():
-                    out.append(f"{k} = {v}")
+                for orig_k, v in remaining.values():
+                    out.append(f"{orig_k} = {v}")
                 remaining.clear()
             sec = stripped[1:-1].strip().lower()
             in_section = sec == section_name.lower()
@@ -1016,15 +1147,21 @@ def _patch_ini_section(src: str, section_name: str, updates: dict[str, str]) -> 
 
         if in_section and stripped and not stripped.startswith(("#", ";")) and "=" in stripped:
             key = stripped.split("=", 1)[0].strip()
-            if key in remaining:
-                out.append(f"{key} = {remaining.pop(key)}")
+            kl = key.lower()
+            if kl in remaining:
+                orig_k, val = remaining.pop(kl)
+                seen_keys.add(kl)
+                out.append(f"{orig_k} = {val}")
+                continue
+            if kl in seen_keys:
+                # Drop duplicate overriding keys inside [input]
                 continue
 
         out.append(line)
 
     if in_section and remaining:
-        for k, v in remaining.items():
-            out.append(f"{k} = {v}")
+        for orig_k, v in remaining.values():
+            out.append(f"{orig_k} = {v}")
         remaining.clear()
 
     if not found_section:
@@ -1051,7 +1188,7 @@ def _read_wayfire_input() -> dict:
 def _apply_wayfire(cfg: dict) -> tuple[bool, str]:
     sens = max(-1.0, min(1.0, round(float(cfg["sensitivity"]), 2)))
     accel = "flat" if cfg["accel_profile"] == "flat" else "adaptive"
-    nat = bool(cfg["touchpad_natural_scroll"] if has_touchpad() else cfg["natural_scroll"])
+    nat = bool(cfg["natural_scroll"])
     left = bool(cfg["left_handed"])
     tp_tap = bool(cfg["touchpad_tap"])
     tp_dwt = bool(cfg["touchpad_dwt"])
@@ -1186,6 +1323,13 @@ def get_input_state() -> dict:
             "note": f"Updates the [input] section of {wf_path} (preserving comments) and reloads live automatically.",
         }
     if comp == "x11":
+        missing_tools = [
+            pkg for cmd, pkg in (("xinput", "xorg-xinput"), ("xset", "xorg-xset"), ("setxkbmap", "xorg-setxkbmap"))
+            if not shutil.which(cmd)
+        ]
+        x11_note = "Applies live to your current X11 session via xinput, xset, and setxkbmap."
+        if missing_tools:
+            x11_note += f" Optional missing tool(s): {', '.join(missing_tools)}."
         return {
             "available": True,
             "backend": "x11",
@@ -1195,7 +1339,7 @@ def get_input_state() -> dict:
             "has_touchpad": tp,
             "device_overrides": [],
             "settings": _read_x11_input(),
-            "note": "Applies live to your current X11 session via xinput, xset, and setxkbmap.",
+            "note": x11_note,
         }
 
     if comp == "missing_x11_tools":

@@ -151,12 +151,17 @@ class AppsPageController:
 
     def refresh_async(self) -> None:
         if self._refreshing:
+            self._pending_refresh = True
             return
         self._refreshing = True
+        self._pending_refresh = False
 
         def worker():
-            defaults = apps_backend.get_default_apps_state()
-            startups = apps_backend.get_startup_apps()
+            try:
+                defaults = apps_backend.get_default_apps_state()
+                startups = apps_backend.get_startup_apps()
+            except Exception:
+                defaults, startups = [], []
             GLib.idle_add(self._apply_state, defaults, startups)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -201,6 +206,8 @@ class AppsPageController:
             self._render_startups()
         finally:
             self._updating = False
+        if getattr(self, "_pending_refresh", False):
+            self.refresh_async()
         return False
 
     def _render_startups(self) -> None:
@@ -273,14 +280,21 @@ class AppsPageController:
     def _apply_default_async(self, mimes: list[str], app_id: str) -> bool:
         def worker():
             ok, msg = apps_backend.set_default_app_for_category(mimes, app_id)
-            GLib.idle_add(self.app._show_toast, msg)
+            GLib.idle_add(self._on_default_apply_done, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()
         return False
 
-    def _on_startup_toggled(self, _switch: Gtk.Switch, state: bool, entry: dict) -> bool:
+    def _on_default_apply_done(self, ok: bool, msg: str) -> bool:
+        self.app._show_toast(msg)
+        if not ok:
+            self.refresh_async()
+        return False
+
+    def _on_startup_toggled(self, switch: Gtk.Switch, state: bool, entry: dict) -> bool:
         if self._updating:
             return False
+        switch.set_sensitive(False)
 
         def worker():
             ok, msg = apps_backend.set_startup_app_enabled(entry, state)

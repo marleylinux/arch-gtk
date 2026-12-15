@@ -3,9 +3,10 @@ import threading
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
+import peripherals
 import pkg_install
 import power
-from widgets import _build_section_header, append_de_notice_if_needed
+from widgets import _build_section_header, append_de_notice_if_needed, create_companion_section, populate_companion_section
 
 PROFILE_META = {
     "power-saver": ("Power Saver", "power-profile-power-saver-symbolic", "btn-power-saving"),
@@ -214,6 +215,9 @@ class PowerPageController:
 
         main_box.append(grp_actions)
 
+        self.companion_section = create_companion_section()
+        main_box.append(self.companion_section)
+
         return scrolled
 
     def _make_action_row(
@@ -249,13 +253,17 @@ class PowerPageController:
 
         def worker():
             state = power.get_power_state()
-            GLib.idle_add(self._apply_state, state)
+            recs = peripherals.get_recommendations_for_tab("power")
+            GLib.idle_add(self._apply_state, state, True, recs)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict) -> bool:
-        self._refreshing = False
+    def _apply_state(self, state: dict, from_refresh: bool = False, recs: list[dict] | None = None) -> bool:
+        if from_refresh:
+            self._refreshing = False
         self._state = state
+        if recs is not None:
+            populate_companion_section(self.companion_section, self.app, recs)
 
         profiles = state.get("profiles") or {}
         batteries = state.get("batteries") or []

@@ -1,9 +1,11 @@
 """Date, time, timezone, and NTP sync backend via systemd timedatectl."""
 import logging
+import os
 import shutil
 import subprocess
 
 log = logging.getLogger(__name__)
+_C_ENV = {**os.environ, "LC_ALL": "C"}
 
 
 def is_timedatectl_available() -> bool:
@@ -12,9 +14,11 @@ def is_timedatectl_available() -> bool:
 
 def _run_cmd(args: list[str], timeout: float = 10.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=_C_ENV)
         if res.returncode == 0:
             return True, res.stdout
+        if args and args[0] == "pkexec" and res.returncode == 126:
+            return False, "Authentication dismissed"
         return False, (res.stderr or res.stdout).strip()
     except FileNotFoundError:
         return False, f"{args[0]} not found"
@@ -68,10 +72,10 @@ def _run_timedatectl_privileged(sub_args: list[str]) -> tuple[bool, str]:
     if ok:
         return True, ""
     low = out.lower()
-    if "dismissed" in low or "cancelled" in low or "authentication" in low:
+    if "dismissed" in low or "cancelled" in low or "canceled" in low:
         return False, "Authentication cancelled"
     if shutil.which("pkexec"):
-        ok2, out2 = _run_cmd(["pkexec", "timedatectl", *sub_args], timeout=25.0)
+        ok2, out2 = _run_cmd(["pkexec", "timedatectl", *sub_args], timeout=90.0)
         if ok2:
             return True, ""
         if "dismissed" in out2.lower() or "not authorized" in out2.lower():
@@ -86,6 +90,6 @@ def set_ntp_enabled(enabled: bool) -> tuple[bool, str]:
 
 def set_timezone(tz: str) -> tuple[bool, str]:
     tz = tz.strip()
-    if not tz or " " in tz or ".." in tz:
+    if not tz or tz.startswith("-") or any(c.isspace() for c in tz) or ".." in tz:
         return False, "Invalid timezone"
-    return _run_timedatectl_privileged(["set-timezone", tz])
+    return _run_timedatectl_privileged(["set-timezone", "--", tz])

@@ -6,10 +6,25 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 log = logging.getLogger(__name__)
 
-_SAFE_DEV_RE = re.compile(r"^/dev/[a-zA-Z0-9._-]+$")
+_SAFE_DEV_RE = re.compile(r"^/dev/[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+
+
+def _is_safe_dev(path: str) -> bool:
+    return bool(path) and ".." not in path and bool(_SAFE_DEV_RE.match(path))
+
+
+def _to_bool(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes")
+    return False
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -24,11 +39,16 @@ def format_bytes(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+_C_ENV = {**os.environ, "LC_ALL": "C"}
+
+
 def _run_cmd(args: list[str], timeout: float = 15.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=_C_ENV)
         if res.returncode == 0:
             return True, res.stdout
+        if args and args[0] == "pkexec" and res.returncode == 126:
+            return False, "Authentication dismissed"
         return False, (res.stderr or res.stdout).strip()
     except FileNotFoundError:
         return False, f"{args[0]} not found"
@@ -80,49 +100,56 @@ def parse_lsblk_devices(raw_data: dict) -> tuple[list[dict], list[dict]]:
         kname = str(node.get("kname") or node.get("name") or "")
         model = str(node.get("model") or "").strip() or parent_model
         tran = str(node.get("tran") or "").strip().lower() or parent_tran
-        is_rm = bool(node.get("rm")) or bool(node.get("hotplug")) or tran == "usb" or parent_rm
+        is_rm = _to_bool(node.get("rm")) or _to_bool(node.get("hotplug")) or tran == "usb" or parent_rm
         disk_name = kname if ntype == "disk" else parent_disk
         fstype = str(node.get("fstype") or "").strip()
         label = str(node.get("label") or "").strip()
-        mp = str(node.get("mountpoint") or "").strip()
+        raw_mps = node.get("mountpoints")
+        if isinstance(raw_mps, list):
+            mps = [str(m).strip() for m in raw_mps if m and str(m).strip()]
+        else:
+            single_mp = str(node.get("mountpoint") or "").strip()
+            mps = [single_mp] if single_mp else []
         size = _to_int(node.get("size"))
 
         children = node.get("children") or []
 
-        if mp and mp != "[SWAP]" and fstype != "swap" and mp not in seen_mounts:
-            seen_mounts.add(mp)
-            fssize = _to_int(node.get("fssize")) or size
-            fsused = _to_int(node.get("fsused"))
-            fsavail = _to_int(node.get("fsavail"))
+        for mp in mps:
+            if mp and mp != "[SWAP]" and fstype != "swap" and mp not in seen_mounts:
+                seen_mounts.add(mp)
+                fssize = _to_int(node.get("fssize")) or size
+                fsused = _to_int(node.get("fsused"))
+                fsavail = _to_int(node.get("fsavail"))
 
-            # Fall back to statvfs when lsblk returns null for btrfs subvolumes / crypt mounts
-            if (fssize <= 0 or (fsused <= 0 and fsavail <= 0)) and os.path.exists(mp):
-                try:
-                    st = os.statvfs(mp)
-                    fssize = st.f_blocks * st.f_frsize
-                    fsavail = st.f_bavail * st.f_frsize
-                    fsused = max(0, fssize - (st.f_bfree * st.f_frsize))
-                except OSError:
-                    pass
+                # Fall back to statvfs when lsblk returns null for btrfs subvolumes / crypt mounts
+                if (fssize <= 0 or (fsused <= 0 and fsavail <= 0)) and os.path.exists(mp):
+                    try:
+                        st = os.statvfs(mp)
+                        fssize = st.f_blocks * st.f_frsize
+                        fsavail = st.f_bavail * st.f_frsize
+                        fsused = max(0, fssize - (st.f_bfree * st.f_frsize))
+                    except OSError:
+                        pass
 
-            pct = (fsused / fssize * 100.0) if fssize > 0 else 0.0
-            mounted.append({
-                "device": f"/dev/{kname}",
-                "parent_disk": f"/dev/{disk_name}" if disk_name else "",
-                "disk_kname": disk_name,
-                "model": model or kname,
-                "label": label,
-                "fstype": fstype or "fs",
-                "mountpoint": mp,
-                "total_bytes": fssize,
-                "used_bytes": fsused,
-                "avail_bytes": fsavail,
-                "used_pct": round(min(100.0, max(0.0, pct)), 1),
-                "removable": is_rm,
-                "tran": tran,
-                "temp_c": _read_disk_temp_c(disk_name),
-            })
-        elif is_rm and not mp and not children and ntype in ("part", "disk") and size > 0 and fstype != "swap":
+                pct = (fsused / fssize * 100.0) if fssize > 0 else 0.0
+                mounted.append({
+                    "device": f"/dev/{kname}",
+                    "parent_disk": f"/dev/{disk_name}" if disk_name else "",
+                    "disk_kname": disk_name,
+                    "model": model or kname,
+                    "label": label,
+                    "fstype": fstype or "fs",
+                    "mountpoint": mp,
+                    "total_bytes": fssize,
+                    "used_bytes": fsused,
+                    "avail_bytes": fsavail,
+                    "used_pct": round(min(100.0, max(0.0, pct)), 1),
+                    "removable": is_rm,
+                    "tran": tran,
+                    "temp_c": _read_disk_temp_c(disk_name),
+                })
+
+        if is_rm and not mps and not children and ntype in ("part", "disk") and size > 0 and fstype != "swap":
             removable_unmounted.append({
                 "device": f"/dev/{kname}",
                 "parent_disk": f"/dev/{disk_name}" if disk_name else "",
@@ -199,7 +226,7 @@ def get_storage_state() -> dict:
     ok, out = _run_cmd(
         [
             "lsblk", "-J", "-b",
-            "-o", "NAME,KNAME,LABEL,FSTYPE,SIZE,FSUSED,FSSIZE,FSAVAIL,MOUNTPOINT,RM,TRAN,MODEL,TYPE,HOTPLUG",
+            "-o", "NAME,KNAME,LABEL,FSTYPE,SIZE,FSUSED,FSSIZE,FSAVAIL,MOUNTPOINTS,RM,TRAN,MODEL,TYPE,HOTPLUG",
         ],
         timeout=5.0,
     )
@@ -227,7 +254,7 @@ def get_storage_state() -> dict:
 
 
 def mount_partition(dev_path: str) -> tuple[bool, str]:
-    if not _SAFE_DEV_RE.match(dev_path):
+    if not _is_safe_dev(dev_path):
         return False, "Invalid device path"
     if not shutil.which("udisksctl"):
         return False, "Install udisks2 (`udisksctl`) to mount drives cleanly"
@@ -238,7 +265,7 @@ def mount_partition(dev_path: str) -> tuple[bool, str]:
 
 
 def eject_drive(dev_path: str, parent_disk: str = "", power_off: bool = True) -> tuple[bool, str]:
-    if not _SAFE_DEV_RE.match(dev_path):
+    if not _is_safe_dev(dev_path):
         return False, "Invalid device path"
     if not shutil.which("udisksctl"):
         return False, "Install udisks2 (`udisksctl`) to safely eject drives"
@@ -247,45 +274,69 @@ def eject_drive(dev_path: str, parent_disk: str = "", power_off: bool = True) ->
     if not ok_u and "not mounted" not in out_u.lower():
         return False, out_u or f"Failed to unmount {dev_path}"
 
-    if power_off and parent_disk and _SAFE_DEV_RE.match(parent_disk):
+    if power_off and parent_disk and _is_safe_dev(parent_disk):
         ok_p, out_p = _run_cmd(["udisksctl", "power-off", "-b", parent_disk], timeout=10.0)
         if ok_p:
-            return True, f"Safely ejected {os.path.basename(parent_disk)} — safe to unplug"
+            return True, f"Safely ejected {os.path.basename(parent_disk)}. Safe to unplug."
         return True, f"Unmounted {os.path.basename(dev_path)} ({out_p})"
 
     return True, f"Unmounted {os.path.basename(dev_path)}"
 
 
 def power_off_disk(parent_disk: str) -> tuple[bool, str]:
-    if not _SAFE_DEV_RE.match(parent_disk):
+    if not _is_safe_dev(parent_disk):
         return False, "Invalid disk path"
     if not shutil.which("udisksctl"):
         return False, "Install udisks2 (`udisksctl`) to power off drives"
     ok, out = _run_cmd(["udisksctl", "power-off", "-b", parent_disk], timeout=10.0)
     if ok:
-        return True, f"Safely powered off {os.path.basename(parent_disk)} — safe to unplug"
+        return True, f"Safely powered off {os.path.basename(parent_disk)}. Safe to unplug."
     return False, out or "Could not power off drive"
 
 
 def empty_trash() -> tuple[bool, str]:
     trash_root = os.path.realpath(os.path.expanduser("~/.local/share/Trash"))
     removed = 0
+    errors: list[str] = []
     for sub in ("files", "info"):
         sub_dir = os.path.join(trash_root, sub)
         if not os.path.isdir(sub_dir):
             continue
+        sub_real = os.path.realpath(sub_dir)
+
+        def _on_rm_error(func, path, _exc):
+            # Only chmod parent dir / non-symlink path strictly inside this Trash subdirectory
+            parent = os.path.dirname(path)
+            try:
+                p_real = os.path.realpath(parent)
+                if p_real == sub_real or p_real.startswith(sub_real + os.sep):
+                    os.chmod(parent, 0o700)
+                if not os.path.islink(path):
+                    t_real = os.path.realpath(path)
+                    if t_real == sub_real or t_real.startswith(sub_real + os.sep):
+                        os.chmod(path, 0o700)
+                func(path)
+            except OSError as retry_err:
+                errors.append(str(retry_err))
+
+        rm_kw = {"onexc": _on_rm_error} if sys.version_info >= (3, 12) else {"onerror": _on_rm_error}
         try:
             with os.scandir(sub_dir) as it:
                 for entry in it:
                     target = os.path.join(sub_dir, entry.name)
-                    if entry.is_dir(follow_symlinks=False):
-                        shutil.rmtree(target, ignore_errors=False)
-                    else:
-                        os.unlink(target)
-                    if sub == "files":
-                        removed += 1
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            shutil.rmtree(target, **rm_kw)
+                        else:
+                            os.unlink(target)
+                        if sub == "files" and not os.path.lexists(target):
+                            removed += 1
+                    except OSError as e:
+                        errors.append(str(e))
         except OSError as e:
-            return False, f"Failed to empty Trash: {e}"
+            errors.append(str(e))
+    if errors:
+        return False, f"Emptied {removed} item(s), some files could not be removed: {errors[0]}"
     return True, f"Emptied Trash ({removed} item(s) removed)"
 
 

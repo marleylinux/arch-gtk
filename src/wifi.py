@@ -2,15 +2,16 @@
 import ipaddress
 import json
 import logging
+import os
 import shutil
 import subprocess
 import threading
-import time
 from typing import Callable
 
 from gi.repository import GLib
 
 log = logging.getLogger(__name__)
+_C_ENV = {**os.environ, "LC_ALL": "C"}
 
 DNS_PRESETS: list[tuple[str, str, str]] = [
     ("auto", "Automatic (DHCP)", ""),
@@ -31,7 +32,9 @@ def _run_nmcli(*args: str, timeout: float = 15.0) -> tuple[bool, str]:
             ["nmcli", *args],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
+            env=_C_ENV,
         )
         if res.returncode == 0:
             return True, res.stdout
@@ -276,7 +279,8 @@ def get_wifi_state(rescan: bool = False) -> dict:
                 continue
             cname, cuuid, ctype, cauto, cactive = parts[0], parts[1], parts[2], parts[3], parts[4]
             is_active = cactive.lower() == "yes"
-            conn_uuid_by_name[cname] = cuuid
+            if is_active or cname not in conn_uuid_by_name:
+                conn_uuid_by_name[cname] = cuuid
             if ctype == "802-11-wireless":
                 prof = {
                     "name": cname,
@@ -285,7 +289,8 @@ def get_wifi_state(rescan: bool = False) -> dict:
                     "active": is_active,
                 }
                 saved_profiles.append(prof)
-                saved_by_name[cname] = prof
+                if is_active or cname not in saved_by_name:
+                    saved_by_name[cname] = prof
             elif ctype in ("vpn", "wireguard"):
                 vpn_connections.append({
                     "name": cname,
@@ -306,6 +311,7 @@ def get_wifi_state(rescan: bool = False) -> dict:
     )
     wifi_device = ""
     active_wifi_conn = ""
+    wifi_candidates: list[tuple[str, str, str]] = []
     ethernet_devices: list[dict] = []
 
     if ok_d:
@@ -314,10 +320,8 @@ def get_wifi_state(rescan: bool = False) -> dict:
             if len(parts) < 4:
                 continue
             dev, dtype, dstate, dconn = parts[0], parts[1], parts[2], parts[3]
-            if dtype == "wifi" and not wifi_device:
-                wifi_device = dev
-                if dstate.startswith("connected"):
-                    active_wifi_conn = dconn
+            if dtype == "wifi":
+                wifi_candidates.append((dev, dstate, dconn))
             elif dtype == "ethernet":
                 connected = dstate.startswith("connected")
                 details = _get_device_ip_details(dev, dconn) if connected else {}
@@ -330,6 +334,12 @@ def get_wifi_state(rescan: bool = False) -> dict:
                     "speed": _read_link_speed(dev) if connected else "",
                     "details": details,
                 })
+
+    if wifi_candidates:
+        wifi_candidates.sort(key=lambda w: (not w[1].startswith("connected"), w[1] in ("unmanaged", "unavailable"), w[0]))
+        wifi_device, wstate, wconn = wifi_candidates[0]
+        if wstate.startswith("connected"):
+            active_wifi_conn = wconn
 
     ethernet_devices.sort(key=lambda e: (not e["connected"], e["state"] == "unavailable", e["device"]))
     base["ethernet_devices"] = ethernet_devices
@@ -383,8 +393,8 @@ def get_wifi_state(rescan: bool = False) -> dict:
             if len(parts) < 6:
                 continue
             in_use = parts[0].strip() == "*"
-            ssid = parts[1].strip()
-            if not ssid:
+            ssid = parts[1]
+            if not ssid.strip():
                 continue
             try:
                 signal = int(parts[2].strip() or "0")
@@ -452,11 +462,14 @@ def connect_network(
     ssid: str,
     password: str | None = None,
     saved_name: str = "",
+    saved_uuid: str = "",
     hidden: bool = False,
     device: str = "",
 ) -> tuple[bool, str]:
+    if saved_uuid and password is None and not hidden:
+        return _run_nmcli("connection", "up", "uuid", saved_uuid, timeout=25.0)
     if saved_name and password is None and not hidden:
-        return _run_nmcli("connection", "up", saved_name, timeout=25.0)
+        return _run_nmcli("connection", "up", "id", saved_name, timeout=25.0)
 
     args = ["device", "wifi", "connect", ssid]
     if password:
@@ -579,16 +592,18 @@ def set_tailscale_active(active: bool) -> tuple[bool, str]:
             ["pkexec", "tailscale", sub],
             capture_output=True,
             text=True,
-            timeout=20.0,
+            errors="replace",
+            timeout=60.0,
+            env=_C_ENV,
         )
         if res.returncode == 0:
             return True, ""
         msg = (res.stderr or res.stdout).strip()
-        if "dismissed" in msg.lower() or "not authorized" in msg.lower():
+        if res.returncode == 126 or "dismissed" in msg.lower() or "not authorized" in msg.lower():
             return False, "Authentication cancelled"
         return False, msg or "Tailscale toggle failed"
     except subprocess.TimeoutExpired:
-        return False, "Tailscale requires login — run `sudo tailscale up` in terminal"
+        return False, "Tailscale timed out (if login is required, run `sudo tailscale up` in terminal)"
     except Exception as e:
         return False, str(e)
 
@@ -629,6 +644,7 @@ class WifiMonitor:
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=0.5)
                 except Exception:
                     pass
 
@@ -649,17 +665,19 @@ class WifiMonitor:
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
+            proc = None
             try:
                 proc = subprocess.Popen(
                     ["nmcli", "monitor"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
+                    errors="replace",
                     bufsize=1,
+                    env=_C_ENV,
                 )
                 with self._lock:
                     if self._stop_event.is_set():
-                        proc.terminate()
                         return
                     self._proc = proc
 
@@ -669,10 +687,23 @@ class WifiMonitor:
                         break
                     if line.strip():
                         self._schedule_notify()
-
-                proc.wait()
             except Exception as e:
                 log.debug("nmcli monitor loop error: %s", e)
+            finally:
+                if proc is not None:
+                    try:
+                        if proc.poll() is None:
+                            proc.terminate()
+                        proc.wait(timeout=0.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=0.5)
+                        except Exception:
+                            pass
+                    with self._lock:
+                        if self._proc is proc:
+                            self._proc = None
 
             if not self._stop_event.is_set():
-                time.sleep(3.0)
+                self._stop_event.wait(3.0)

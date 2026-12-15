@@ -5,7 +5,6 @@ CSS = """
     --semantic-green: #30d158;
     --semantic-yellow: #ffd60a;
     --semantic-red: #ff3b30;
-    --warning-red: #e01b24;
     --arch-sidebar-bg: color-mix(in srgb, var(--window-bg-color) 98%, var(--window-fg-color));
     --cpu-badge-fg: #4cc9f0;
     --cpu-badge-bg: rgba(76, 201, 240, 0.12);
@@ -689,12 +688,6 @@ progressbar.mic-level-bar progress {
     border-right: 1px solid color-mix(in srgb, var(--window-fg-color) 5%, transparent);
 }
 
-.sidebar-pane .navigation-sidebar,
-.sidebar-pane view-switcher-sidebar,
-.sidebar-pane sidebar {
-    background-color: transparent;
-}
-
 .sidebar-search-wrap {
     padding: 4px 10px 8px 10px;
 }
@@ -837,41 +830,6 @@ progressbar.mic-level-bar progress {
     border: 1px solid color-mix(in srgb, var(--semantic-red) 38%, transparent);
 }
 
-.navigation-sidebar row {
-    border-radius: 10px;
-    margin: 2px 8px;
-    padding: 8px 12px;
-    transition: all 0.2s ease;
-}
-
-.navigation-sidebar row image {
-    -gtk-icon-size: 20px;
-    margin-right: 10px;
-    color: inherit;
-    opacity: 0.72;
-    transition: all 0.2s ease;
-}
-
-.navigation-sidebar row label {
-    font-size: 14px;
-    font-weight: 700;
-    transition: all 0.2s ease;
-}
-
-.navigation-sidebar row:hover {
-    background-color: color-mix(in srgb, var(--window-fg-color) 5%, transparent);
-}
-
-.navigation-sidebar row:selected {
-    background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
-    color: var(--accent-bg-color);
-}
-
-.navigation-sidebar row:selected image {
-    color: var(--accent-bg-color);
-    opacity: 1.0;
-}
-
 /* ─── Bottom Action Buttons (Floating Pill Feel) ─────────── */
 .preset-row {
     padding: 16px 24px;
@@ -943,5 +901,23 @@ progressbar.mic-level-bar progress {
     background-color: color-mix(in srgb, var(--accent-bg-color) 85%, white);
     transform: translateY(-4px);
     box-shadow: 0 12px 28px color-mix(in srgb, var(--accent-bg-color) 50%, transparent);
+}
+
+/* ─── Companion Hardware Recommendations ─────────────────── */
+.companion-installed-row {
+    padding: 2px 6px;
+}
+
+.companion-installed-icon {
+    color: var(--semantic-green);
+    -gtk-icon-size: 13px;
+    opacity: 0.85;
+}
+
+.companion-installed-lbl {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--window-fg-color);
+    opacity: 0.62;
 }
 """

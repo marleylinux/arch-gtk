@@ -119,6 +119,7 @@ class WallpaperPageController:
         self.preview_picture.set_can_shrink(True)
         self.preview_picture.set_vexpand(True)
         self.preview_picture.set_hexpand(True)
+        self.preview_picture.set_visible(False)
         self.preview_frame.append(self.preview_picture)
 
         self.preview_placeholder = Gtk.Label(label="Select an image below or click Choose Image")
@@ -231,14 +232,20 @@ class WallpaperPageController:
 
     def refresh_async(self) -> None:
         if self._refreshing:
+            self._pending_refresh = True
             return
         self._refreshing = True
+        self._pending_refresh = False
         folder = self._folder
 
         def worker():
-            backend = wallpaper.detect_wallpaper_backend()
-            cur = wallpaper.get_current_wallpaper(backend["id"]) if backend["available"] else ""
-            used_dir, images = wallpaper.scan_wallpapers(folder)
+            try:
+                backend = wallpaper.detect_wallpaper_backend()
+                cur = wallpaper.get_current_wallpaper(backend["id"]) if backend["available"] else ""
+                used_dir, images = wallpaper.scan_wallpapers(folder)
+            except Exception as e:
+                backend = {"available": False, "id": "none", "label": "Error", "can_save": False, "save_label": "", "save_managed": False}
+                cur, used_dir, images = "", folder or os.path.expanduser("~"), []
             GLib.idle_add(self._apply_state, backend, cur, used_dir, images)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -305,11 +312,12 @@ class WallpaperPageController:
         self.row_save.set_visible(can_save)
         if can_save:
             self.row_save.set_subtitle(backend.get("save_label", "Save across reboots"))
-            if not self._save_switch_initialized or backend.get("save_managed"):
+            if not self._save_switch_initialized:
                 self.row_save.set_active(bool(backend.get("save_managed")))
                 self._save_switch_initialized = True
 
-        short_dir = used_dir.replace(os.path.expanduser("~"), "~")
+        home = os.path.expanduser("~")
+        short_dir = "~" + used_dir[len(home):] if (used_dir == home or used_dir.startswith(home + os.sep)) else used_dir
         self.gallery_title_lbl.set_label(f"Gallery ({short_dir})")
 
         if current_path and not self._selected_path:
@@ -318,14 +326,17 @@ class WallpaperPageController:
             self._set_selected_image(images[0])
 
         self._load_gallery_async(images)
+        if getattr(self, "_pending_refresh", False):
+            self.refresh_async()
         return False
 
     def _set_selected_image(self, path: str) -> None:
         self._selected_path = path
         self.btn_apply.set_sensitive(bool(path))
 
+        target_real = os.path.realpath(path) if path else ""
         for p, btn in self._thumb_buttons.items():
-            if os.path.realpath(p) == os.path.realpath(path):
+            if target_real and os.path.realpath(p) == target_real:
                 btn.add_css_class("selected")
             else:
                 btn.remove_css_class("selected")
@@ -338,22 +349,24 @@ class WallpaperPageController:
             return
 
         self.selected_name_lbl.set_label(os.path.basename(path))
-        self.selected_meta_lbl.set_label(path.replace(os.path.expanduser("~"), "~"))
+        home = os.path.expanduser("~")
+        short_path = "~" + path[len(home):] if (path == home or path.startswith(home + os.sep)) else path
+        self.selected_meta_lbl.set_label(short_path)
 
         def load_preview():
             try:
                 pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 960, 420, True)
-                tex = Gdk.Texture.new_for_pixbuf(pb) if pb else None
-                GLib.idle_add(self._apply_preview_texture, path, tex)
+                GLib.idle_add(self._apply_preview_pixbuf, path, pb)
             except Exception:
-                GLib.idle_add(self._apply_preview_texture, path, None)
+                GLib.idle_add(self._apply_preview_pixbuf, path, None)
 
         threading.Thread(target=load_preview, daemon=True).start()
 
-    def _apply_preview_texture(self, path: str, tex: Gdk.Texture | None) -> bool:
+    def _apply_preview_pixbuf(self, path: str, pb: GdkPixbuf.Pixbuf | None) -> bool:
         if path != self._selected_path:
             return False
-        if tex is not None:
+        if pb is not None:
+            tex = Gdk.Texture.new_for_pixbuf(pb)
             self.preview_picture.set_paintable(tex)
             self.preview_picture.set_visible(True)
             self.preview_placeholder.set_visible(False)
@@ -405,16 +418,15 @@ class WallpaperPageController:
                 try:
                     pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(img_path, 240, 144, True)
                     if pb:
-                        tex = Gdk.Texture.new_for_pixbuf(pb)
-                        GLib.idle_add(self._set_thumb_tex, gen, pic, tex)
+                        GLib.idle_add(self._set_thumb_pb, gen, pic, pb)
                 except Exception:
                     pass
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _set_thumb_tex(self, gen: int, pic: Gtk.Picture, tex: Gdk.Texture) -> bool:
+    def _set_thumb_pb(self, gen: int, pic: Gtk.Picture, pb: GdkPixbuf.Pixbuf) -> bool:
         if gen == self._thumb_gen:
-            pic.set_paintable(tex)
+            pic.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
         return False
 
     # ── Handlers ───────────────────────────────────────────────────────────────
@@ -482,7 +494,10 @@ class WallpaperPageController:
         self.btn_apply.set_sensitive(False)
 
         def worker():
-            ok, msg = wallpaper.apply_wallpaper(backend_id, path, fit_mode=fit_mode, save=save)
+            try:
+                ok, msg = wallpaper.apply_wallpaper(backend_id, path, fit_mode=fit_mode, save=save)
+            except Exception as e:
+                ok, msg = False, str(e)
             GLib.idle_add(self._on_apply_done, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()

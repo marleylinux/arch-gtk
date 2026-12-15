@@ -415,8 +415,11 @@ class ArchMaintPageController:
     # ── Async Data Fetching ────────────────────────────────────────────────────
 
     def refresh_async(self, check_updates: bool = False) -> None:
-        if not self._refreshing_summary:
+        if self._refreshing_summary:
+            self._pending_summary_refresh = True
+        else:
             self._refreshing_summary = True
+            self._pending_summary_refresh = False
 
             def worker():
                 summary = arch_maint.get_arch_summary()
@@ -436,10 +439,14 @@ class ArchMaintPageController:
                 summary.get("error") or "pacman is not installed on this system."
             )
             self.stack.set_visible_child_name("unavailable")
+            if getattr(self, "_pending_summary_refresh", False):
+                self.refresh_async(check_updates=False)
             return False
 
         self.stack.set_visible_child_name("ready")
         self._sync_summary_ui()
+        if getattr(self, "_pending_summary_refresh", False):
+            self.refresh_async(check_updates=False)
         return False
 
     def check_updates_async(self) -> None:
@@ -468,14 +475,16 @@ class ArchMaintPageController:
         self.official_spinner.set_visible(False)
         self.btn_check_official.set_sensitive(True)
 
-        self._checked_official = True
-        self._official_updates = res.get("updates", [])
+        checked = bool(res.get("checked"))
+        if checked:
+            self._checked_official = True
+            self._official_updates = res.get("updates", [])
         note = res.get("note", "")
         if note:
             self.notice_lbl.set_label(note)
             self.btn_install_contrib.set_visible("pacman-contrib" in note)
             self.notice_banner.set_visible(True)
-        else:
+        elif checked:
             self.notice_banner.set_visible(False)
 
         self._sync_update_badges()
@@ -503,8 +512,9 @@ class ArchMaintPageController:
         self.aur_spinner.set_visible(False)
         self.btn_check_aur.set_sensitive(True)
 
-        self._checked_aur = True
-        self._aur_updates = res.get("updates", [])
+        if res.get("checked"):
+            self._checked_aur = True
+            self._aur_updates = res.get("updates", [])
         if not res.get("ok") and res.get("note"):
             self.app._show_toast(res["note"])
 
@@ -583,6 +593,8 @@ class ArchMaintPageController:
         self.btn_clean_cache.set_sensitive(has_paccache and not self._cleaning_cache)
         if not has_paccache:
             self.btn_clean_cache.set_tooltip_text("Install pacman-contrib to enable safe cache cleaning")
+        else:
+            self.btn_clean_cache.set_tooltip_text("Trim package cache keeping the last 3 versions (paccache -rk3)")
 
         has_reflector = bool(s.get("has_reflector"))
         self.btn_refresh_mirrors.set_visible(has_reflector)
@@ -722,13 +734,16 @@ class ArchMaintPageController:
             self.row_history.set_subtitle("No recent entries found in /var/log/pacman.log")
             self.row_history.set_enable_expansion(False)
 
-        # Show helpful banner if checkupdates isn't installed and user hasn't checked yet
-        if not self._checked_official and not s.get("has_checkupdates", True):
-            self.notice_lbl.set_label(
-                "Install pacman-contrib (checkupdates & paccache) for safe official update checks and cache trimming."
-            )
-            self.btn_install_contrib.set_visible(True)
-            self.notice_banner.set_visible(True)
+        # Show or clear pacman-contrib banner based on current tool availability
+        if not self._checked_official:
+            if not s.get("has_checkupdates", True):
+                self.notice_lbl.set_label(
+                    "Install pacman-contrib (checkupdates & paccache) for safe official update checks and cache trimming."
+                )
+                self.btn_install_contrib.set_visible(True)
+                self.notice_banner.set_visible(True)
+            else:
+                self.notice_banner.set_visible(False)
 
     def _rebuild_updates_lists(self) -> None:
         self._fill_update_listbox(
@@ -892,7 +907,7 @@ class ArchMaintPageController:
         submitted = {"done": False}
 
         def submit():
-            if submitted["done"]:
+            if submitted["done"] or self._editing_mirrors:
                 return
             raw = entry.get_text().strip()
             ok_v, err_or_url = arch_maint.validate_mirror_url(raw)
@@ -948,7 +963,7 @@ class ArchMaintPageController:
         dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_response(_d, response):
-            if response == "remove":
+            if response == "remove" and not self._editing_mirrors:
                 self._set_mirrors_busy(True)
 
                 def worker():
@@ -981,7 +996,7 @@ class ArchMaintPageController:
         dialog.set_response_appearance("clean", Adw.ResponseAppearance.SUGGESTED)
 
         def on_response(_d, response):
-            if response == "clean":
+            if response == "clean" and not self._cleaning_cache:
                 self._run_clean_cache()
 
         dialog.connect("response", on_response)
@@ -1028,7 +1043,7 @@ class ArchMaintPageController:
         dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_response(_d, response):
-            if response == "remove":
+            if response == "remove" and not self._removing_orphans:
                 self._run_remove_orphans(orphans)
 
         dialog.connect("response", on_response)

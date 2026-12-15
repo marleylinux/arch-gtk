@@ -172,22 +172,27 @@ class StoragePageController:
 
     def refresh_async(self) -> None:
         if self._refreshing:
+            self._pending_refresh = True
             return
         self._refreshing = True
+        self._pending_refresh = False
 
         def worker():
             state = storage.get_storage_state()
-            GLib.idle_add(self._apply_state, state)
+            GLib.idle_add(self._apply_state, state, True)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict) -> bool:
-        self._refreshing = False
+    def _apply_state(self, state: dict, from_refresh: bool = False) -> bool:
+        if from_refresh:
+            self._refreshing = False
         self._state = state
 
         if not state.get("available"):
             self.status_page.set_description(state.get("error") or "Could not query drives.")
             self.stack.set_visible_child_name("unavailable")
+            if from_refresh and getattr(self, "_pending_refresh", False):
+                self.refresh_async()
             return False
 
         self.stack.set_visible_child_name("ready")
@@ -233,13 +238,15 @@ class StoragePageController:
         if t_items > 0:
             self.row_trash.set_icon_name("user-trash-full-symbolic")
             self.row_trash.set_subtitle(f"{storage.format_bytes(t_bytes)} across {t_items} item(s)")
-            self.btn_empty_trash.set_sensitive(True)
+            self.btn_empty_trash.set_sensitive(not getattr(self, "_emptying_trash", False))
         else:
             self.row_trash.set_icon_name("user-trash-symbolic")
             self.row_trash.set_subtitle("Trash is empty")
             self.btn_empty_trash.set_sensitive(False)
 
         self.btn_trim.set_sensitive(bool(state.get("has_fstrim")) and not self._trimming)
+        if from_refresh and getattr(self, "_pending_refresh", False):
+            self.refresh_async()
         return False
 
     def _make_volume_card(self, vol: dict) -> Gtk.Box:
@@ -448,6 +455,8 @@ class StoragePageController:
         return False
 
     def _on_empty_trash_clicked(self, _btn) -> None:
+        if getattr(self, "_emptying_trash", False):
+            return
         t_bytes = self._state.get("trash_bytes", 0)
         t_items = self._state.get("trash_items", 0)
         if t_items <= 0:
@@ -463,7 +472,10 @@ class StoragePageController:
         dialog.set_response_appearance("empty", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_response(_d, response):
-            if response == "empty":
+            if response == "empty" and not getattr(self, "_emptying_trash", False):
+                self._emptying_trash = True
+                self.btn_empty_trash.set_sensitive(False)
+
                 def worker():
                     ok, msg = storage.empty_trash()
                     state = storage.get_storage_state()
@@ -475,6 +487,7 @@ class StoragePageController:
         dialog.present(self.app.win)
 
     def _on_trash_done(self, msg: str, state: dict) -> bool:
+        self._emptying_trash = False
         self.app._show_toast(msg)
         self._apply_state(state)
         return False

@@ -7,7 +7,7 @@ import subprocess
 
 log = logging.getLogger(__name__)
 
-CURSOR_SIZES = [16, 20, 24, 28, 32, 36, 48]
+CURSOR_SIZES = [16, 20, 24, 28, 32, 36, 48, 64]
 
 DEFAULT_APPEARANCE = {
     "color_scheme": "prefer-dark",  # "default" | "prefer-light" | "prefer-dark"
@@ -24,7 +24,7 @@ DEFAULT_APPEARANCE = {
 
 def _run_cmd(args: list[str], timeout: float = 4.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
         if res.returncode == 0:
             return True, res.stdout.strip()
         return False, (res.stderr or res.stdout).strip()
@@ -148,23 +148,31 @@ def _read_gtk_ini(path: str) -> dict[str, str]:
 
 
 def _write_gtk_ini(path: str, updates: dict[str, str]) -> None:
+    target = os.path.realpath(path) if os.path.islink(path) else path
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     cp.optionxform = str
-    if os.path.isfile(path):
-        try:
-            cp.read(path)
-        except Exception:
-            pass
+    if os.path.isfile(target) and os.path.getsize(target) > 0:
+        cp.read(target, encoding="utf-8")
     if not cp.has_section("Settings"):
         cp.add_section("Settings")
     for k, v in updates.items():
         cp.set("Settings", k, str(v))
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w") as f:
-        cp.write(f, space_around_delimiters=False)
-    os.replace(tmp, path)
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{target}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            cp.write(f, space_around_delimiters=False)
+        os.replace(tmp, target)
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
 
 
 def _gget(key: str) -> str:
@@ -192,8 +200,11 @@ def get_appearance_state() -> dict:
             pass
     if ini3.get("gtk-font-name"):
         cfg["font_name"] = ini3["gtk-font-name"]
-    if ini3.get("gtk-application-prefer-dark-theme") in ("1", "true", "True"):
+    pref_dark = (ini3.get("gtk-application-prefer-dark-theme") or "").strip().lower()
+    if pref_dark in ("1", "true"):
         cfg["color_scheme"] = "prefer-dark"
+    elif pref_dark in ("0", "false"):
+        cfg["color_scheme"] = "prefer-light"
 
     if has_gsettings:
         cs = _gget("color-scheme")

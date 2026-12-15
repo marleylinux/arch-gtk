@@ -5,8 +5,16 @@ import time
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 import audio
+import peripherals
 import pkg_install
-from widgets import _bar_class, _build_section_header, append_de_notice_if_needed, prevent_scroll_hijack
+from widgets import (
+    _bar_class,
+    _build_section_header,
+    append_de_notice_if_needed,
+    create_companion_section,
+    populate_companion_section,
+    prevent_scroll_hijack,
+)
 
 
 def _resolve_app_icon(icon_name: str, fallback: str = "audio-x-generic-symbolic") -> str:
@@ -293,6 +301,9 @@ class AudioPageController:
         grp_profiles.add(self.profiles_expander)
         main_box.append(grp_profiles)
 
+        self.companion_section = create_companion_section()
+        main_box.append(self.companion_section)
+
         self._apply_overamp_bounds()
         return scrolled
 
@@ -394,12 +405,16 @@ class AudioPageController:
         self._pending_refresh = False
 
         def worker():
-            state = audio.get_audio_state()
-            GLib.idle_add(self._apply_state, state)
+            try:
+                state = audio.get_audio_state()
+                recs = peripherals.get_recommendations_for_tab("sound")
+            except Exception as e:
+                state, recs = {"available": False, "error": str(e)}, []
+            GLib.idle_add(self._apply_state, state, recs)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict) -> bool:
+    def _apply_state(self, state: dict, recs: list[dict] | None = None) -> bool:
         self._refreshing = False
         self._state = state
 
@@ -416,6 +431,10 @@ class AudioPageController:
 
         self.stack.set_visible_child_name("ready")
         self.server_pill.set_text(f"● {state.get('server_name', 'Audio')}")
+
+        if recs is not None and recs != getattr(self, "_last_companion_recs", None):
+            self._last_companion_recs = recs
+            populate_companion_section(self.companion_section, self.app, recs)
 
         self._updating = True
         try:
@@ -496,6 +515,7 @@ class AudioPageController:
         if active_sink:
             self.hero_output_badge.set_text(active_sink["description"])
             self.out_card["card"].set_sensitive(True)
+            self.btn_test_sound.set_sensitive(not getattr(self, "_testing_sound", False))
             self.out_card["title_lbl"].set_text(active_sink["description"])
 
             ports = active_sink.get("ports", [])
@@ -507,8 +527,11 @@ class AudioPageController:
             vol = active_sink["volume"]
             muted = active_sink["mute"]
             if not self._is_slider_locked("sink_master"):
-                if vol > self.out_card["adj"].get_upper():
-                    self.out_card["adj"].set_upper(max(audio.MAX_VOLUME_OVERAMP, vol))
+                overamp = bool(self.app.ui_settings.get("audio_over_amplification", False))
+                base_upper = audio.MAX_VOLUME_OVERAMP if overamp else audio.MAX_VOLUME_STANDARD
+                target_upper = max(base_upper, vol) if vol > base_upper else base_upper
+                if self.out_card["adj"].get_upper() != target_upper:
+                    self.out_card["adj"].set_upper(target_upper)
                 self.out_card["scale"].set_value(vol)
                 _style_vol_badge(self.out_card["vol_badge"], vol, muted)
                 _style_mute_btn(self.out_card["mute_btn"], vol, muted, is_input=False)
@@ -524,6 +547,7 @@ class AudioPageController:
         else:
             self.hero_output_badge.set_text("No Output")
             self.out_card["card"].set_sensitive(False)
+            self.btn_test_sound.set_sensitive(False)
             self.out_card["title_lbl"].set_text("No Output Device Found")
             self.out_card["sub_lbl"].set_text("Check your audio hardware or profiles below")
             self.out_card["vol_badge"].set_text("—")
@@ -594,6 +618,12 @@ class AudioPageController:
 
         # Remove dead rows or empty placeholder
         if not streams:
+            for stale_id in list(cache.keys()):
+                stale_key = f"{'rec' if is_recording else 'play'}_{stale_id}"
+                tid = self._throttle_timers.pop(stale_key, None)
+                if tid is not None:
+                    GLib.source_remove(tid)
+                self._slider_lock_until.pop(stale_key, None)
             while True:
                 child = listbox.get_first_child()
                 if not child:
@@ -620,6 +650,11 @@ class AudioPageController:
         for stale_id in cached_ids - current_ids:
             item = cache.pop(stale_id)
             listbox.remove(item["row"])
+            stale_key = f"{'rec' if is_recording else 'play'}_{stale_id}"
+            tid = self._throttle_timers.pop(stale_key, None)
+            if tid is not None:
+                GLib.source_remove(tid)
+            self._slider_lock_until.pop(stale_key, None)
 
         dev_names = [d["name"] for d in devices]
         dev_indices = [d["index"] for d in devices]
@@ -650,9 +685,11 @@ class AudioPageController:
             muted = st["mute"]
             item["muted"] = muted
             if not self._is_slider_locked(lock_key):
-                if vol > item["adj"].get_upper():
+                if not is_recording and vol > item["adj"].get_upper():
                     item["adj"].set_upper(max(audio.MAX_VOLUME_OVERAMP, vol))
-                item["scale"].set_value(vol)
+                elif not is_recording and vol <= upper and item["adj"].get_upper() > upper:
+                    item["adj"].set_upper(upper)
+                item["scale"].set_value(min(vol, item["adj"].get_upper()))
                 _style_vol_badge(item["vol_badge"], vol, muted)
                 _style_mute_btn(item["mute_btn"], vol, muted, is_input=is_recording)
 
@@ -851,6 +888,9 @@ class AudioPageController:
         return next((s for s in sources if s["name"] == default_name), sources[0] if sources else None)
 
     def _on_test_sound_clicked(self, _btn) -> None:
+        if getattr(self, "_testing_sound", False):
+            return
+        self._testing_sound = True
         self.btn_test_sound.set_sensitive(False)
         sink = self._state.get("default_sink", "")
 
@@ -861,7 +901,8 @@ class AudioPageController:
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_test_sound_done(self, ok: bool, err: str) -> bool:
-        self.btn_test_sound.set_sensitive(True)
+        self._testing_sound = False
+        self.btn_test_sound.set_sensitive(bool(self._active_sink()))
         if not ok:
             self.app._show_toast(f"Test sound failed: {err}")
         return False
@@ -941,13 +982,20 @@ class AudioPageController:
         active = switch_row.get_active()
         self.app.ui_settings["audio_over_amplification"] = active
         self.app._save_ui_settings()
-        self._apply_overamp_bounds()
+        self._updating = True
+        try:
+            self._apply_overamp_bounds()
+        finally:
+            self._updating = False
 
-        # If turning off over-amplification while current sink is > 100%, clamp down to 100%
+        # If turning off over-amplification while current sink or playback streams are > 100%, clamp down to 100%
         if not active:
             sink = self._active_sink()
             if sink and sink["volume"] > 100:
                 _run_async(audio.set_sink_volume, sink["name"], 100, False)
+            for st in self._state.get("sink_inputs", []):
+                if st.get("volume", 0) > 100:
+                    _run_async(audio.set_sink_input_volume, st["index"], 100, False)
 
     def _on_card_profile_selected(self, row: Adw.ComboRow, _spec) -> None:
         if self._updating:
@@ -963,6 +1011,13 @@ class AudioPageController:
             self._apply_overamp_bounds()
         finally:
             self._updating = False
+        if not active:
+            sink = self._active_sink()
+            if sink and sink["volume"] > 100:
+                _run_async(audio.set_sink_volume, sink["name"], 100, False)
+            for st in self._state.get("sink_inputs", []):
+                if st.get("volume", 0) > 100:
+                    _run_async(audio.set_sink_input_volume, st["index"], 100, False)
 
     # ── Live Microphone Visualizer Lifecycle ───────────────────────────────────
 

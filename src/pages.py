@@ -1,7 +1,7 @@
 """UI page builders for arch-gtk (Dashboard, System Overview, Settings)."""
 import os
 
-from gi.repository import Adw, Gdk, Gtk
+from gi.repository import Adw, Gdk, Gtk, Pango
 
 from constants import APP_ID, APP_VER, OVERVIEW_FIELDS, REPO_URL
 from widgets import (
@@ -17,7 +17,6 @@ def _make_page_scaffold(name: str, title: str) -> tuple[Gtk.ScrolledWindow, Gtk.
     scrolled = Gtk.ScrolledWindow()
     scrolled.set_vexpand(True)
     scrolled.set_name(name)
-    scrolled.get_title = lambda: title
 
     clamp = Adw.Clamp()
     clamp.set_maximum_size(1000)
@@ -165,9 +164,12 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     hero_start = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     hero_start.set_valign(Gtk.Align.CENTER)
 
-    live_badge = Gtk.Label(label="● Live")
-    live_badge.add_css_class("live-status-pill")
-    hero_start.append(live_badge)
+    app.live_badge = Gtk.Label(label="● Live")
+    app.live_badge.add_css_class("live-status-pill")
+    if app.ui_settings.get("refresh_interval", 2000) == 0:
+        app.live_badge.set_label("● Manual")
+        app.live_badge.add_css_class("off")
+    hero_start.append(app.live_badge)
     hero_center.set_start_widget(hero_start)
 
     hero_center_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
@@ -193,6 +195,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     subtitle_box.append(subtitle_lbl)
 
     app.hero_subtitle = Gtk.Label(label=app.current_stats.get("cpu_model", "CPU"))
+    app.hero_subtitle.set_ellipsize(Pango.EllipsizeMode.END)
     app.hero_subtitle.add_css_class("hero-cpu-badge")
     subtitle_box.append(app.hero_subtitle)
     text_box.append(subtitle_box)

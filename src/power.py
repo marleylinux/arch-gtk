@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 log = logging.getLogger(__name__)
+_C_ENV = {**os.environ, "LC_ALL": "C"}
 
 VALID_PROFILES = ("power-saver", "balanced", "performance")
 VALID_POWER_ACTIONS = {"suspend", "reboot", "reboot-uefi", "poweroff"}
@@ -31,9 +32,11 @@ def _read_int(path: str) -> int | None:
 
 def _run_cmd(args: list[str], timeout: float = 8.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=_C_ENV)
         if res.returncode == 0:
             return True, res.stdout.strip()
+        if args and args[0] == "pkexec" and res.returncode == 126:
+            return False, "Authentication dismissed"
         return False, (res.stderr or res.stdout).strip()
     except FileNotFoundError:
         return False, f"{args[0]} not found"
@@ -65,8 +68,8 @@ def _get_power_profiles() -> dict:
 
     if shutil.which("tuned-adm"):
         ok_cur, cur = _run_cmd(["tuned-adm", "active"], timeout=4.0)
-        if ok_cur and "Current active profile:" in cur:
-            prof_name = cur.split(":", 1)[1].strip()
+        if ok_cur and ("Current active profile:" in cur or "No current active profile" in cur):
+            prof_name = cur.split(":", 1)[1].strip() if ":" in cur else ""
             mapped = "balanced"
             low = prof_name.lower()
             if "powersave" in low or "battery" in low:
@@ -90,12 +93,18 @@ def _get_power_profiles() -> dict:
 
 
 def _get_batteries() -> list[dict]:
-    """Read laptop battery details from /sys/class/power_supply/BAT*."""
+    """Read system laptop battery details from /sys/class/power_supply."""
     batteries: list[dict] = []
-    for bat_dir in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+    for bat_dir in sorted(glob.glob("/sys/class/power_supply/*")):
         if not os.path.isdir(bat_dir):
             continue
         name = os.path.basename(bat_dir)
+        ptype = _read_text(os.path.join(bat_dir, "type")).lower()
+        scope = _read_text(os.path.join(bat_dir, "scope")).lower()
+        if scope == "device":
+            continue
+        if ptype != "battery" and not name.startswith("BAT"):
+            continue
         cap = _read_int(os.path.join(bat_dir, "capacity"))
         status = _read_text(os.path.join(bat_dir, "status")) or "Unknown"
         model = _read_text(os.path.join(bat_dir, "model_name"))
@@ -176,7 +185,7 @@ def set_power_profile(profile: str) -> tuple[bool, str]:
         target = mapping[profile]
         ok, out = _run_cmd(["tuned-adm", "profile", target], timeout=8.0)
         if not ok and shutil.which("pkexec"):
-            ok, out = _run_cmd(["pkexec", "tuned-adm", "profile", target], timeout=20.0)
+            ok, out = _run_cmd(["pkexec", "tuned-adm", "profile", target], timeout=90.0)
         if ok:
             return True, ""
         if "dismissed" in out.lower() or "not authorized" in out.lower():

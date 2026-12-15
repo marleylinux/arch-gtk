@@ -47,12 +47,23 @@ class ServicesPageController:
         self.status_page.set_title("Systemd Unavailable")
         self.status_page.set_description("Could not query systemd services on this machine.")
 
+        unavail_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        unavail_btns.set_halign(Gtk.Align.CENTER)
+
         btn_retry = Gtk.Button(label="Retry")
         btn_retry.add_css_class("suggested-action")
         btn_retry.add_css_class("pill")
-        btn_retry.set_halign(Gtk.Align.CENTER)
         btn_retry.connect("clicked", lambda _b: self.refresh_async())
-        self.status_page.set_child(btn_retry)
+        unavail_btns.append(btn_retry)
+
+        self.btn_back_system = Gtk.Button(label="Switch to System Services")
+        self.btn_back_system.add_css_class("net-action-btn")
+        self.btn_back_system.add_css_class("pill")
+        self.btn_back_system.set_visible(False)
+        self.btn_back_system.connect("clicked", self._on_back_to_system_clicked)
+        unavail_btns.append(self.btn_back_system)
+
+        self.status_page.set_child(unavail_btns)
         self.stack.add_named(self.status_page, "unavailable")
 
         # Page 2: Main Services UI
@@ -223,7 +234,11 @@ class ServicesPageController:
             self.status_page.set_description(
                 data.get("error") or "Could not query systemd services on this machine."
             )
+            self.btn_back_system.set_visible(self._scope == "user")
             self.stack.set_visible_child_name("unavailable")
+            if self._pending_refresh:
+                self._pending_refresh = False
+                self.refresh_async()
             return False
 
         self.stack.set_visible_child_name("ready")
@@ -326,7 +341,7 @@ class ServicesPageController:
         active = svc["active"]
         sub = svc["sub"]
         uf_state = svc["unit_file_state"]
-        is_busy = unit in self._busy_units
+        is_busy = (self._scope, unit) in self._busy_units
 
         row = Adw.ActionRow()
         row.set_use_markup(False)
@@ -452,8 +467,13 @@ class ServicesPageController:
         self._show_all = True
         self._rebuild_list()
 
+    def _on_back_to_system_clicked(self, _btn) -> None:
+        self._scope = "system"
+        self.btn_scope_system.set_active(True)
+        self.refresh_async()
+
     def _on_action_clicked(self, _btn, svc: dict, action: str) -> None:
-        if svc["is_critical"] and action == "stop":
+        if svc["is_critical"] and action in ("stop", "restart"):
             self._confirm_critical(svc, action)
             return
         self._execute_action(svc["unit"], action)
@@ -470,8 +490,8 @@ class ServicesPageController:
         return True
 
     def _confirm_critical(self, svc: dict, action: str, revert_switch: Gtk.Switch | None = None) -> None:
-        verb = "Stop" if action == "stop" else "Disable"
-        gerund = "Stopping" if action == "stop" else "Disabling"
+        verb_map = {"stop": ("Stop", "Stopping"), "restart": ("Restart", "Restarting"), "disable": ("Disable", "Disabling")}
+        verb, gerund = verb_map.get(action, (action.capitalize(), f"{action.capitalize()}ing"))
         dialog = Adw.AlertDialog.new(
             f"{verb} critical service?",
             f"{svc['unit']} is an important system service. {gerund} it may disrupt networking, graphics, or your desktop session.",
@@ -494,20 +514,21 @@ class ServicesPageController:
         dialog.present(self.app.win)
 
     def _execute_action(self, unit: str, action: str) -> None:
-        if unit in self._busy_units:
-            return
-        self._busy_units.add(unit)
-        self._rebuild_list()
         scope = self._scope
+        busy_key = (scope, unit)
+        if busy_key in self._busy_units:
+            return
+        self._busy_units.add(busy_key)
+        self._rebuild_list()
 
         def worker():
             ok, err = services.run_service_action(unit, action, scope=scope)
-            GLib.idle_add(self._on_action_done, unit, action, ok, err)
+            GLib.idle_add(self._on_action_done, scope, unit, action, ok, err)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_action_done(self, unit: str, action: str, ok: bool, err: str) -> bool:
-        self._busy_units.discard(unit)
+    def _on_action_done(self, scope: str, unit: str, action: str, ok: bool, err: str) -> bool:
+        self._busy_units.discard((scope, unit))
         short = unit[:-8] if unit.endswith(".service") else unit
         if ok:
             past = {

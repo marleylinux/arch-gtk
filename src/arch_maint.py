@@ -30,9 +30,14 @@ def detect_aur_helper() -> str | None:
     return None
 
 
+_C_ENV = {**os.environ, "LC_ALL": "C"}
+
+
 def _run_cmd(args: list[str], timeout: float = 20.0) -> tuple[int, str, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=_C_ENV)
+        if args and args[0] == "pkexec" and res.returncode == 126:
+            return 126, "", "Authentication dismissed"
         return res.returncode, res.stdout, res.stderr
     except FileNotFoundError:
         return 127, "", f"{args[0]} not found"
@@ -65,7 +70,7 @@ def _scan_pacman_cache() -> tuple[int, int]:
                 if entry.is_file(follow_symlinks=False):
                     try:
                         total_bytes += entry.stat(follow_symlinks=False).st_size
-                        if ".pkg.tar" in entry.name:
+                        if ".pkg.tar" in entry.name and not entry.name.endswith(".sig"):
                             file_count += 1
                     except OSError:
                         pass
@@ -216,7 +221,7 @@ def check_aur_updates() -> dict:
         return {"ok": False, "checked": False, "updates": [], "note": ""}
 
     rc, out, err = _run_cmd([helper, "-Qua"], timeout=25.0)
-    if rc in (0, 1):
+    if rc == 0 or (rc == 1 and not err.strip()):
         updates = parse_update_lines(out, f"AUR ({helper})")
         updates.sort(key=lambda u: u["name"].lower())
         return {"ok": True, "checked": True, "updates": updates, "note": ""}
@@ -226,21 +231,6 @@ def check_aur_updates() -> dict:
         "checked": False,
         "updates": [],
         "note": (err or out or f"{helper} -Qua failed").strip(),
-    }
-
-
-def check_updates() -> dict:
-    """Check both official repos and AUR and return a combined payload."""
-    off = check_official_updates()
-    aur = check_aur_updates()
-    return {
-        "ok": off["ok"],
-        "official_checked": off["checked"],
-        "aur_checked": aur["checked"],
-        "official_updates": off["updates"],
-        "aur_updates": aur["updates"],
-        "updates": off["updates"] + aur["updates"],
-        "note": off["note"] or aur["note"],
     }
 
 
@@ -364,7 +354,7 @@ def _write_mirrorlist_privileged(new_content: str, path: str = MIRRORLIST_PATH) 
                 tmp_path,
                 path,
             ],
-            timeout=25.0,
+            timeout=90.0,
         )
         if rc != 0:
             msg = (err or out).strip()
@@ -474,7 +464,7 @@ def clean_pacman_cache() -> tuple[bool, str]:
         return False, "Install pacman-contrib (`paccache`) for safe cache trimming."
 
     before_bytes, _ = _scan_pacman_cache()
-    rc, out, err = _run_cmd(["pkexec", "paccache", "-rk3"], timeout=45.0)
+    rc, out, err = _run_cmd(["pkexec", "paccache", "-rk3"], timeout=180.0)
     if rc != 0:
         msg = (err or out).strip()
         if "dismissed" in msg.lower() or "not authorized" in msg.lower():
@@ -492,7 +482,7 @@ def clean_pacman_cache() -> tuple[bool, str]:
 
 def remove_orphan_packages(orphans: list[str]) -> tuple[bool, str]:
     """Remove verified orphan packages via pacman -Rns (Polkit)."""
-    clean_names = [p.strip() for p in orphans if p.strip() and not p.startswith("-")]
+    clean_names = [s for p in orphans if (s := p.strip()) and not s.startswith("-")]
     if not clean_names:
         return False, "No orphan packages to remove."
     if not shutil.which("pkexec"):
@@ -500,7 +490,7 @@ def remove_orphan_packages(orphans: list[str]) -> tuple[bool, str]:
 
     rc, out, err = _run_cmd(
         ["pkexec", "pacman", "-Rns", "--noconfirm", "--", *clean_names],
-        timeout=60.0,
+        timeout=300.0,
     )
     if rc != 0:
         msg = (err or out).strip()

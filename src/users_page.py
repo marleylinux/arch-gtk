@@ -184,7 +184,7 @@ class UsersPageController:
         self.hero_badge.set_label(f"{username}@{hostname} • UID {uid}")
 
         self.row_hostname.set_subtitle(hostname)
-        self.btn_edit_host.set_sensitive(bool(state.get("has_hostnamectl")))
+        self.btn_edit_host.set_sensitive(bool(state.get("has_hostnamectl")) and not getattr(self, "_busy_host", False))
         self.row_home.set_subtitle(state.get("home", ""))
 
         # Shells ComboRow
@@ -202,9 +202,10 @@ class UsersPageController:
             else:
                 self._shell_paths = list(paths)
 
-            sel = paths.index(cur_shell) if cur_shell in paths else 0
-            if self.row_shell.get_selected() != sel:
-                self.row_shell.set_selected(sel)
+            if paths:
+                sel = paths.index(cur_shell) if cur_shell in paths else 0
+                if self.row_shell.get_selected() != sel:
+                    self.row_shell.set_selected(sel)
         finally:
             self._updating = False
 
@@ -224,6 +225,8 @@ class UsersPageController:
     # ── Handlers ───────────────────────────────────────────────────────────────
 
     def _on_rename_host_clicked(self, _btn) -> None:
+        if getattr(self, "_busy_host", False):
+            return
         current = self._state.get("hostname", "")
         dialog = Adw.AlertDialog.new(
             "Rename Device Hostname",
@@ -241,7 +244,7 @@ class UsersPageController:
         dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
 
         def on_response(_d, response):
-            if response != "apply":
+            if response != "apply" or getattr(self, "_busy_host", False):
                 return
             new_host = entry.get_text().strip()
             if new_host == current:
@@ -251,9 +254,15 @@ class UsersPageController:
                 self.app._show_toast(err_or_clean)
                 return
 
+            self._busy_host = True
+            self.btn_edit_host.set_sensitive(False)
+
             def worker():
-                ok, msg = users.set_hostname(err_or_clean)
-                state = users.get_user_state()
+                try:
+                    ok, msg = users.set_hostname(err_or_clean)
+                    state = users.get_user_state()
+                except Exception as e:
+                    ok, msg, state = False, str(e), self._state
                 GLib.idle_add(self._on_host_done, ok, msg, state)
 
             threading.Thread(target=worker, daemon=True).start()
@@ -262,6 +271,8 @@ class UsersPageController:
         dialog.present(self.app.win)
 
     def _on_host_done(self, ok: bool, msg: str, state: dict) -> bool:
+        self._busy_host = False
+        self.btn_edit_host.set_sensitive(bool(state.get("has_hostnamectl")))
         self.app._show_toast(msg)
         self._apply_state(state)
         if ok:
@@ -270,7 +281,7 @@ class UsersPageController:
         return False
 
     def _on_shell_selected(self, combo: Adw.ComboRow, _spec) -> None:
-        if self._updating:
+        if self._updating or getattr(self, "_busy_shell", False):
             return
         idx = combo.get_selected()
         if idx < 0 or idx >= len(self._shell_paths):
@@ -282,6 +293,11 @@ class UsersPageController:
         GLib.idle_add(self._apply_shell_async, username, new_shell)
 
     def _apply_shell_async(self, username: str, new_shell: str) -> bool:
+        if getattr(self, "_busy_shell", False):
+            return False
+        self._busy_shell = True
+        self.row_shell.set_sensitive(False)
+
         def worker():
             ok, msg = users.set_login_shell(username, new_shell)
             state = users.get_user_state()
@@ -291,6 +307,8 @@ class UsersPageController:
         return False
 
     def _on_shell_done(self, msg: str, state: dict) -> bool:
+        self._busy_shell = False
+        self.row_shell.set_sensitive(True)
         self.app._show_toast(msg)
         self._apply_state(state)
         return False

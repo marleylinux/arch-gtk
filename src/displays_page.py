@@ -140,7 +140,8 @@ class DisplaysPageController:
         self.readonly_lbl.set_hexpand(True)
         self.readonly_banner.append(self.readonly_lbl)
 
-        is_wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
+        session_type = (os.environ.get("XDG_SESSION_TYPE") or "").lower()
+        is_wayland = session_type == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
         self.btn_install_randr = pkg_install.make_install_button(
             self.app,
             "Install wlr-randr" if is_wayland else "Install xorg-xrandr",
@@ -339,13 +340,34 @@ class DisplaysPageController:
 
     def refresh_async(self) -> None:
         if self._refreshing:
+            self._pending_refresh = True
             return
         self._refreshing = True
+        self._pending_refresh = False
+
+        backend = displays.detect_backend()
+        if getattr(backend, "requires_main_thread", False):
+            try:
+                ok, mons, err = backend.get_monitors()
+            except Exception as e:
+                ok, mons, err = False, [], str(e)
+
+            def bl_worker():
+                try:
+                    backlight = displays.get_backlight_info()
+                except Exception:
+                    backlight = None
+                GLib.idle_add(self._on_loaded, backend, ok, mons, err, backlight)
+
+            threading.Thread(target=bl_worker, daemon=True).start()
+            return
 
         def worker():
-            backend = displays.detect_backend()
-            ok, mons, err = backend.get_monitors()
-            backlight = displays.get_backlight_info()
+            try:
+                ok, mons, err = backend.get_monitors()
+                backlight = displays.get_backlight_info()
+            except Exception as e:
+                ok, mons, err, backlight = False, [], str(e), None
             GLib.idle_add(self._on_loaded, backend, ok, mons, err, backlight)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -364,6 +386,8 @@ class DisplaysPageController:
             self.status_page.set_description(err or "No connected displays were detected.")
             self.btn_retry_displays.set_visible(not is_managed_de)
             self.stack.set_visible_child_name("unavailable")
+            if getattr(self, "_pending_refresh", False):
+                self.refresh_async()
             return False
 
         self.stack.set_visible_child_name("ready")
@@ -387,7 +411,7 @@ class DisplaysPageController:
         if can_save:
             self.row_save.set_subtitle(getattr(backend, "save_label", "Save to compositor config"))
             has_saved = bool(hasattr(backend, "has_saved_file") and backend.has_saved_file())
-            if not self._save_switch_initialized or has_saved:
+            if not self._save_switch_initialized:
                 self._updating = True
                 self.row_save.set_active(has_saved)
                 self._updating = False
@@ -397,6 +421,8 @@ class DisplaysPageController:
 
         self._sync_backlight_ui()
         self._sync_all_ui()
+        if getattr(self, "_pending_refresh", False):
+            self.refresh_async()
         return False
 
     def _sync_backlight_ui(self) -> None:
@@ -452,10 +478,19 @@ class DisplaysPageController:
         # Compute bounding box across all monitors (placing disabled monitors cleanly to the right)
         rects: list[tuple[dict, int, int, int, int]] = []
         max_right = 0
+        # Two passes: non-mirrored enabled monitors first, then mirrored monitors offset to the right
         for m in self._draft_monitors:
-            lw, lh = displays.logical_size(m)
-            if m.get("enabled", True):
+            if m.get("enabled", True) and not m.get("mirror_of"):
+                lw, lh = displays.logical_size(m)
                 mx, my = int(m["x"]), int(m["y"])
+                max_right = max(max_right, mx + lw)
+                rects.append((m, mx, my, lw, lh))
+
+        for m in self._draft_monitors:
+            if m.get("enabled", True) and m.get("mirror_of"):
+                lw, lh = displays.logical_size(m)
+                mx = max_right + 120
+                my = int(m["y"])
                 max_right = max(max_right, mx + lw)
                 rects.append((m, mx, my, lw, lh))
 
@@ -691,13 +726,19 @@ class DisplaysPageController:
         enabling = row.get_active()
         mon["enabled"] = enabling
         if enabling:
+            mon["mirror_of"] = ""
             # Avoid overlapping an active display when re-enabling
             others = [m for m in self._draft_monitors if m["name"] != mon["name"] and m.get("enabled", True)]
             if others and any(m["x"] == mon["x"] and m["y"] == mon["y"] for m in others):
                 right_edge = max(m["x"] + displays.logical_size(m)[0] for m in others)
                 mon["x"] = right_edge
                 mon["y"] = 0
-                mon["mirror_of"] = ""
+        else:
+            mon["mirror_of"] = ""
+            for m in self._draft_monitors:
+                if m.get("mirror_of") == mon["name"]:
+                    m["mirror_of"] = ""
+            self._normalize_origins()
         self._mark_dirty()
 
     def _on_resolution_selected(self, row: Adw.ComboRow, _spec) -> None:
@@ -777,10 +818,10 @@ class DisplaysPageController:
         if pos_key == "right":
             mon["x"] = anchor["x"] + aw
             mon["y"] = anchor["y"]
+            self._normalize_origins()
         elif pos_key == "left":
             mon["x"] = anchor["x"] - mw
             mon["y"] = anchor["y"]
-            # Normalize negative origin so all coordinates stay >= 0
             self._normalize_origins()
         elif pos_key == "above":
             mon["x"] = anchor["x"]
@@ -789,7 +830,11 @@ class DisplaysPageController:
         elif pos_key == "below":
             mon["x"] = anchor["x"]
             mon["y"] = anchor["y"] + ah
+            self._normalize_origins()
         elif pos_key == "mirror":
+            # Prevent circular mirroring if anchor was previously mirroring mon
+            if anchor.get("mirror_of") == mon["name"]:
+                anchor["mirror_of"] = ""
             mon["x"] = anchor["x"]
             mon["y"] = anchor["y"]
             mon["mirror_of"] = anchor["name"]
@@ -802,7 +847,7 @@ class DisplaysPageController:
             return
         min_x = min(m["x"] for m in enabled)
         min_y = min(m["y"] for m in enabled)
-        if min_x < 0 or min_y < 0:
+        if min_x != 0 or min_y != 0:
             for m in enabled:
                 m["x"] -= min_x
                 m["y"] -= min_y
@@ -842,7 +887,10 @@ class DisplaysPageController:
         self._update_action_buttons()
 
         def worker():
-            ok, err = self.backend.apply(proposed, persistent=False)
+            try:
+                ok, err = self.backend.apply(proposed, persistent=False)
+            except Exception as e:
+                ok, err = False, str(e)
             GLib.idle_add(self._on_apply_finished, ok, err, previous, proposed)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -879,13 +927,20 @@ class DisplaysPageController:
             decided["done"] = True
             self._pending_revert_monitors = None
             self._cancel_revert_timer()
+            self._applying = True
+            self._update_action_buttons()
             self.app._show_toast("Reverting display settings…")
 
             def worker():
-                self.backend.apply(previous, persistent=False)
-                GLib.idle_add(self._after_revert)
+                try:
+                    ok_r, err_r = self.backend.apply(previous, persistent=False)
+                except Exception as e:
+                    ok_r, err_r = False, str(e)
+                GLib.idle_add(self._after_revert, ok_r, err_r)
 
-            threading.Thread(target=worker, daemon=True).start()
+            t = threading.Thread(target=worker, daemon=True)
+            self._revert_thread = t
+            t.start()
 
         def do_keep():
             if decided["done"]:
@@ -893,6 +948,8 @@ class DisplaysPageController:
             decided["done"] = True
             self._pending_revert_monitors = None
             self._cancel_revert_timer()
+            self._applying = True
+            self._update_action_buttons()
             should_save = bool(
                 self.backend
                 and getattr(self.backend, "can_save_file", False)
@@ -901,12 +958,17 @@ class DisplaysPageController:
 
             def worker():
                 save_msg = ""
-                if should_save and hasattr(self.backend, "save_config_file"):
-                    ok_s, msg_s = self.backend.save_config_file(proposed, link_main=True)
-                    save_msg = msg_s if ok_s else f"Applied live, but save failed: {msg_s}"
+                try:
+                    if should_save and hasattr(self.backend, "save_config_file"):
+                        ok_s, msg_s = self.backend.save_config_file(proposed, link_main=True)
+                        save_msg = msg_s if ok_s else f"Applied live, but save failed: {msg_s}"
+                except Exception as e:
+                    save_msg = f"Applied live, but save failed: {e}"
                 GLib.idle_add(self._after_keep, save_msg)
 
-            threading.Thread(target=worker, daemon=True).start()
+            t = threading.Thread(target=worker, daemon=True)
+            self._revert_thread = t
+            t.start()
 
         def on_response(_d, response):
             if response == "keep":
@@ -934,12 +996,19 @@ class DisplaysPageController:
         dialog.present(self.app.win)
 
     def _after_keep(self, save_msg: str = "") -> bool:
+        self._applying = False
+        self._update_action_buttons()
         self.app._show_toast(save_msg or "Display settings applied")
         self.refresh_async()
         return False
 
-    def _after_revert(self) -> bool:
-        self.app._show_toast("Reverted to previous display settings")
+    def _after_revert(self, ok: bool = True, err: str = "") -> bool:
+        self._applying = False
+        self._update_action_buttons()
+        if ok:
+            self.app._show_toast("Reverted to previous display settings")
+        else:
+            self.app._show_toast(f"Could not revert display settings: {err}")
         self.refresh_async()
         return False
 
@@ -975,6 +1044,10 @@ class DisplaysPageController:
 
     def cleanup(self) -> None:
         self._cancel_revert_timer()
+        # If a revert thread is already mid-flight (e.g. window closed during countdown), wait for it
+        rev_t = getattr(self, "_revert_thread", None)
+        if rev_t is not None and rev_t.is_alive():
+            rev_t.join(timeout=5.0)
         # If the app closes while an unconfirmed display change is active, revert safely!
         if self._pending_revert_monitors is not None and self.backend and self.backend.can_apply:
             prev = self._pending_revert_monitors

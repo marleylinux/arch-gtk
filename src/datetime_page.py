@@ -127,12 +127,12 @@ class DateTimePageController:
         self.row_tz.set_title("Time Zone")
         self.row_tz.set_subtitle("Detecting…")
         self.row_tz.set_icon_name("preferences-system-time-symbolic")
-        btn_tz = Gtk.Button(label="Change")
-        btn_tz.add_css_class("net-action-btn")
-        btn_tz.add_css_class("pill")
-        btn_tz.set_valign(Gtk.Align.CENTER)
-        btn_tz.connect("clicked", self._on_change_timezone_clicked)
-        self.row_tz.add_suffix(btn_tz)
+        self.btn_tz = Gtk.Button(label="Change")
+        self.btn_tz.add_css_class("net-action-btn")
+        self.btn_tz.add_css_class("pill")
+        self.btn_tz.set_valign(Gtk.Align.CENTER)
+        self.btn_tz.connect("clicked", self._on_change_timezone_clicked)
+        self.row_tz.add_suffix(self.btn_tz)
         grp_main.add(self.row_tz)
 
         main_box.append(grp_main)
@@ -337,6 +337,10 @@ class DateTimePageController:
                 listbox.append(empty)
 
         def apply_tz(target: str):
+            if getattr(self, "_busy_tz", False):
+                return
+            self._busy_tz = True
+            self.btn_tz.set_sensitive(False)
             dialog.close()
             self.app._show_toast(f"Setting timezone to {target}…")
 
@@ -370,6 +374,8 @@ class DateTimePageController:
             threading.Thread(target=load_tzs, daemon=True).start()
 
     def _on_tz_done(self, target: str, ok: bool, err: str, state: dict) -> bool:
+        self._busy_tz = False
+        self.btn_tz.set_sensitive(True)
         if ok:
             if hasattr(time, "tzset"):
                 try:

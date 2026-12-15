@@ -24,7 +24,7 @@ FIT_MODES: list[tuple[str, str]] = [
 
 def _run_cmd(args: list[str], timeout: float = 8.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
         if res.returncode == 0:
             return True, res.stdout.strip()
         return False, (res.stderr or res.stdout).strip()
@@ -32,12 +32,26 @@ def _run_cmd(args: list[str], timeout: float = 8.0) -> tuple[bool, str]:
         return False, str(e)
 
 
+_SPAWNED_SWAYBG: list[subprocess.Popen] = []
+
+
 def _atomic_write(path: str, content: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(content)
-    os.replace(tmp, path)
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{target}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, target)
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
 
 
 def _is_valid_image(path: str) -> bool:
@@ -49,7 +63,9 @@ def detect_wallpaper_backend() -> dict:
     is_hypr = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
     is_sway = bool(os.environ.get("SWAYSOCK"))
     is_niri = bool(os.environ.get("NIRI_SOCKET"))
-    is_wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or is_hypr or is_sway or is_niri
+    session_type = (os.environ.get("XDG_SESSION_TYPE") or "").lower()
+    is_wayland = session_type == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY")) or is_hypr or is_sway or is_niri
+    uid_str = str(os.getuid())
 
     # Full DEs manage their own wallpaper natively
     de_settings = detect_full_de_settings()
@@ -57,11 +73,12 @@ def detect_wallpaper_backend() -> dict:
         return {"available": False, "id": "managed_de", "label": de_settings, "can_save": False, "save_label": "", "save_managed": False}
 
     # 1. Prefer whichever wallpaper daemon is ALREADY running so we never fight the user's setup
-    for tool in ("awww", "swww"):
-        if shutil.which(tool):
-            ok_q, _ = _run_cmd([tool, "query"], timeout=2.0)
-            if ok_q:
-                return {"available": True, "id": tool, "label": tool, "can_save": False, "save_label": "", "save_managed": False}
+    if is_wayland:
+        for tool in ("awww", "swww"):
+            if shutil.which(tool):
+                ok_q, _ = _run_cmd([tool, "query"], timeout=2.0)
+                if ok_q:
+                    return {"available": True, "id": tool, "label": tool, "can_save": False, "save_label": "", "save_managed": False}
 
     def _hyprpaper_info() -> dict:
         hp_conf = os.path.expanduser("~/.config/hypr/hyprpaper.conf")
@@ -92,13 +109,13 @@ def detect_wallpaper_backend() -> dict:
             "save_managed": os.path.isfile(auto_file),
         }
 
-    if is_wayland and shutil.which("hyprpaper") and shutil.which("hyprctl"):
-        ok_hp, _ = _run_cmd(["pgrep", "-x", "hyprpaper"], timeout=2.0)
+    if is_hypr and shutil.which("hyprpaper") and shutil.which("hyprctl"):
+        ok_hp, _ = _run_cmd(["pgrep", "-u", uid_str, "-x", "hyprpaper"], timeout=2.0)
         if ok_hp:
             return _hyprpaper_info()
 
     if is_wayland and not is_sway and shutil.which("swaybg"):
-        ok_sb, _ = _run_cmd(["pgrep", "-x", "swaybg"], timeout=2.0)
+        ok_sb, _ = _run_cmd(["pgrep", "-u", uid_str, "-x", "swaybg"], timeout=2.0)
         if ok_sb:
             return _swaybg_info()
 
@@ -106,7 +123,7 @@ def detect_wallpaper_backend() -> dict:
     if is_hypr and shutil.which("hyprpaper") and shutil.which("hyprctl"):
         return _hyprpaper_info()
 
-    if is_sway and shutil.which("swaymsg"):
+    if is_sway and shutil.which("swaymsg") and shutil.which("swaybg"):
         sw_conf = os.path.expanduser("~/.config/sway/wallpaper.conf")
         return {
             "available": True,
@@ -117,9 +134,10 @@ def detect_wallpaper_backend() -> dict:
             "save_managed": os.path.isfile(sw_conf),
         }
 
-    for tool in ("awww", "swww"):
-        if shutil.which(tool):
-            return {"available": True, "id": tool, "label": tool, "can_save": False, "save_label": "", "save_managed": False}
+    if is_wayland:
+        for tool in ("awww", "swww"):
+            if shutil.which(tool):
+                return {"available": True, "id": tool, "label": tool, "can_save": False, "save_label": "", "save_managed": False}
 
     if is_wayland and shutil.which("swaybg"):
         return _swaybg_info()
@@ -227,7 +245,7 @@ def scan_wallpapers(folder: str = "", limit: int = 48) -> tuple[str, list[str]]:
 
 
 def _ensure_daemon_running(proc_name: str, ready_cmd: list[str] | None = None) -> None:
-    ok, _ = _run_cmd(["pgrep", "-x", proc_name], timeout=2.0)
+    ok, _ = _run_cmd(["pgrep", "-u", str(os.getuid()), "-x", proc_name], timeout=2.0)
     if ok:
         return
     if shutil.which(proc_name):
@@ -263,14 +281,14 @@ def _get_hyprpaper_monitors() -> list[str]:
                         names.append(n)
             except Exception:
                 pass
-    # Also include any monitor keys currently active in hyprpaper (works on Sway/Niri/River too)
+    # Also include any monitor keys currently active in hyprpaper
     ok2, out2 = _run_cmd(["hyprctl", "hyprpaper", "listactive"], timeout=3.0)
-    if ok2 and out2:
+    if ok2 and out2 and not out2.lower().startswith("error"):
         for line in out2.splitlines():
             parts = re.split(r"\s*[:=]\s*", line.strip(), maxsplit=1)
             if len(parts) == 2:
                 n = parts[0].strip()
-                if n and n not in names:
+                if n and n.lower() not in ("error", "invalid") and n not in names:
                     names.append(n)
     return names
 
@@ -278,8 +296,12 @@ def _get_hyprpaper_monitors() -> list[str]:
 def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", save: bool = False) -> tuple[bool, str]:
     """Apply a static wallpaper image using the detected WM backend."""
     path = os.path.abspath(os.path.expanduser(image_path))
+    if "\n" in path or "\r" in path:
+        return False, "Wallpaper path cannot contain newline characters."
     if not _is_valid_image(path):
         return False, "Please choose a valid image file (PNG, JPG, WebP, or BMP)."
+    if backend_id == "hyprpaper" and "," in path:
+        return False, "hyprpaper IPC does not support commas in wallpaper filenames. Rename the file to remove commas."
     if fit_mode not in ("cover", "contain", "fill", "tile"):
         fit_mode = "cover"
 
@@ -314,13 +336,13 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
                 any_ok = True
             else:
                 last_err = out
-                use_legacy = True
-                break
+                if not any_ok:
+                    use_legacy = True
+                    break
 
-        if use_legacy:
+        if use_legacy and not any_ok:
             # Legacy pre-0.8 fallback
             _run_cmd(["hyprctl", "hyprpaper", "preload", path], timeout=5.0)
-            any_ok = False
             for mon in targets:
                 ok2, out2 = _run_cmd(["hyprctl", "hyprpaper", "wallpaper", f"{mon},{path}"], timeout=5.0)
                 if ok2 and "error:" not in out2.lower():
@@ -333,16 +355,25 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
 
         if save:
             try:
-                conf = (
-                    "# Managed by arch-gtk\n"
-                    "splash = false\n"
-                    "ipc = true\n\n"
-                    "wallpaper {\n"
-                    "    monitor =\n"
-                    f"    path = {path}\n"
-                    f"    fit_mode = {fit_mode}\n"
-                    "}\n"
-                )
+                if use_legacy:
+                    conf = (
+                        "# Managed by arch-gtk\n"
+                        "splash = false\n"
+                        "ipc = true\n"
+                        f"preload = {path}\n"
+                        f"wallpaper = ,{path}\n"
+                    )
+                else:
+                    conf = (
+                        "# Managed by arch-gtk\n"
+                        "splash = false\n"
+                        "ipc = true\n\n"
+                        "wallpaper {\n"
+                        "    monitor =\n"
+                        f"    path = {path}\n"
+                        f"    fit_mode = {fit_mode}\n"
+                        "}\n"
+                    )
                 _atomic_write(os.path.expanduser("~/.config/hypr/hyprpaper.conf"), conf)
             except OSError as e:
                 return True, f"Applied live, but could not save hyprpaper.conf: {e}"
@@ -363,7 +394,12 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
                 if os.path.isfile(main_conf):
                     with open(main_conf, "r", errors="replace") as f:
                         src = f.read()
-                    if "wallpaper.conf" not in src:
+                    has_inc = any(
+                        "wallpaper.conf" in ln.split("#", 1)[0]
+                        for ln in src.splitlines()
+                        if ln.strip() and not ln.strip().startswith("#")
+                    )
+                    if not has_inc:
                         _atomic_write(main_conf, src.rstrip() + "\n\n# Wallpaper managed by arch-gtk\ninclude ~/.config/sway/wallpaper.conf\n")
             except OSError as e:
                 return True, f"Applied live, but could not save Sway config: {e}"
@@ -374,7 +410,8 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
         sw_mode = {"cover": "fill", "contain": "fit", "fill": "stretch", "tile": "tile"}[fit_mode]
         try:
             # Start new swaybg before stopping old ones so there's no black flash
-            old_ok, old_pids_str = _run_cmd(["pgrep", "-x", "swaybg"], timeout=2.0)
+            uid_str = str(os.getuid())
+            old_ok, old_pids_str = _run_cmd(["pgrep", "-u", uid_str, "-x", "swaybg"], timeout=2.0)
             old_pids = [p.strip() for p in old_pids_str.splitlines() if p.strip().isdigit()] if old_ok else []
             proc = subprocess.Popen(
                 ["swaybg", "-i", path, "-m", sw_mode],
@@ -383,19 +420,39 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
                 start_new_session=True,
             )
             time.sleep(0.25)
+            if proc.poll() is not None:
+                return False, "swaybg exited immediately (check Wayland display or image format)"
             for pid in old_pids:
                 if int(pid) != proc.pid:
                     try:
                         os.kill(int(pid), 15)
                     except OSError:
                         pass
+            # Reap any previous swaybg children spawned by arch-gtk so no zombies accumulate
+            still_running: list[subprocess.Popen] = []
+            for prev in _SPAWNED_SWAYBG:
+                try:
+                    prev.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    still_running.append(prev)
+                except Exception:
+                    pass
+            _SPAWNED_SWAYBG[:] = still_running + [proc]
         except Exception as e:
             return False, f"swaybg failed: {e}"
 
         if save:
             try:
                 auto_path = os.path.expanduser("~/.config/autostart/arch-gtk-wallpaper.desktop")
-                safe_exec = path.replace('"', '\\"')
+                safe_exec = (
+                    path.replace("\\", "\\\\")
+                    .replace('"', '\\"')
+                    .replace("$", "\\$")
+                    .replace("`", "\\`")
+                    .replace("%", "%%")
+                )
+                # XDG KeyFile unescapes string values before Exec quote parsing
+                safe_exec = safe_exec.replace("\\", "\\\\")
                 desktop = (
                     "[Desktop Entry]\n"
                     "Type=Application\n"

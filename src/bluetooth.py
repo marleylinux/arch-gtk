@@ -309,6 +309,8 @@ class BluetoothMonitor:
         self._stopped = False
 
     def start(self) -> None:
+        if self._bus is not None:
+            return
         self._stopped = False
         bus = _get_system_bus()
         if not bus:
@@ -365,18 +367,25 @@ class BluetoothMonitor:
         if not self._stopped:
             GLib.idle_add(self._on_change)
 
+    def ensure_agent_registered(self) -> None:
+        """Re-register the BlueZ pairing agent if bluetooth.service started late or restarted."""
+        if not self._bus or self._agent_registered:
+            return
+        self._register_agent()
+
     def _register_agent(self) -> None:
         if not self._bus:
             return
         try:
-            node_info = Gio.DBusNodeInfo.new_for_xml(_AGENT_XML)
-            self._agent_reg_id = self._bus.register_object(
-                AGENT_PATH,
-                node_info.interfaces[0],
-                self._handle_agent_call,
-                None,
-                None,
-            )
+            if not self._agent_reg_id:
+                node_info = Gio.DBusNodeInfo.new_for_xml(_AGENT_XML)
+                self._agent_reg_id = self._bus.register_object(
+                    AGENT_PATH,
+                    node_info.interfaces[0],
+                    self._handle_agent_call,
+                    None,
+                    None,
+                )
             ok, _, err = _call_dbus(
                 "/org/bluez",
                 AGENT_MGR_IFACE,
@@ -426,7 +435,12 @@ class BluetoothMonitor:
     def _handle_agent_call(self, _conn, _sender, _path, _iface, method, params, invocation) -> None:
         args = params.unpack() if params else ()
 
-        if method in ("Release", "Cancel", "RequestAuthorization", "AuthorizeService"):
+        if method == "Release":
+            self._agent_registered = False
+            invocation.return_value(None)
+            return
+
+        if method in ("Cancel", "RequestAuthorization", "AuthorizeService"):
             invocation.return_value(None)
             return
 
@@ -461,10 +475,12 @@ class BluetoothMonitor:
             dev_name = self._device_label(args[0])
             if self._on_request_pin:
                 def done_pk(pin: str | None):
-                    if pin and pin.isdigit():
-                        invocation.return_value(GLib.Variant("(u)", (int(pin),)))
-                    else:
-                        invocation.return_dbus_error("org.bluez.Error.Canceled", "Canceled")
+                    if pin and pin.isascii() and pin.isdigit():
+                        val = int(pin)
+                        if 0 <= val <= 999999:
+                            invocation.return_value(GLib.Variant("(u)", (val,)))
+                            return
+                    invocation.return_dbus_error("org.bluez.Error.Canceled", "Canceled")
                 GLib.idle_add(self._on_request_pin, dev_name, done_pk)
             else:
                 invocation.return_dbus_error("org.bluez.Error.Canceled", "No UI handler")

@@ -3,6 +3,7 @@
 # run with: sudo ./install.sh
 
 set -e
+cd "$(dirname "$0")"
 
 if [ "$EUID" -ne 0 ]; then
   echo "Please run as root (sudo ./install.sh)"
@@ -56,7 +57,7 @@ chmod 644 "$APP_DIR/com.marley.arch-gtk.desktop"
 echo "  -> Creating launcher..."
 cat > "$BIN_DIR/arch-gtk" << EOF
 #!/bin/sh
-export PYTHONPATH="$INSTALL_DIR:\$PYTHONPATH"
+export PYTHONPATH="$INSTALL_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
 exec python3 "$INSTALL_DIR/app.py" "\$@"
 EOF
 chmod 755 "$BIN_DIR/arch-gtk"

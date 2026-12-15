@@ -1,10 +1,14 @@
 """Systemd service inspection, control, and journald log backend for arch-gtk."""
 import json
 import logging
+import os
+import re
 import shutil
 import subprocess
 
 log = logging.getLogger(__name__)
+_C_ENV = {**os.environ, "LC_ALL": "C"}
+_SAFE_UNIT_RE = re.compile(r"^[a-zA-Z0-9:_.@\\-]+\.service$")
 
 # Critical services that warrant an extra confirmation before stopping or disabling
 CRITICAL_SERVICES = {
@@ -36,9 +40,11 @@ def is_systemctl_available() -> bool:
 
 def _run_cmd(args: list[str], timeout: float = 15.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=_C_ENV)
         if res.returncode == 0:
             return True, res.stdout
+        if args and args[0] == "pkexec" and res.returncode == 126:
+            return False, "Authentication dismissed"
         return False, (res.stderr or res.stdout).strip()
     except FileNotFoundError:
         return False, f"{args[0]} not found"
@@ -176,7 +182,7 @@ def run_service_action(unit: str, action: str, scope: str = "system") -> tuple[b
     """Start, stop, restart, enable, or disable a systemd service safely."""
     if action not in VALID_ACTIONS:
         return False, f"Invalid action: {action}"
-    if not unit or not unit.endswith(".service") or "/" in unit or " " in unit or unit.startswith("-"):
+    if not unit or unit.startswith("-") or not _SAFE_UNIT_RE.match(unit):
         return False, f"Invalid service unit name: {unit}"
 
     if scope == "user":
@@ -186,7 +192,7 @@ def run_service_action(unit: str, action: str, scope: str = "system") -> tuple[b
             return False, "pkexec (polkit) is required to manage system services."
         cmd = ["pkexec", "systemctl", action, "--", unit]
 
-    ok, out = _run_cmd(cmd, timeout=30.0)
+    ok, out = _run_cmd(cmd, timeout=90.0)
     if not ok:
         if "dismissed" in out.lower() or "not authorized" in out.lower():
             return False, "Authentication cancelled"
@@ -198,14 +204,23 @@ def get_service_logs(unit: str, scope: str = "system", lines: int = 80) -> tuple
     """Read recent journald logs for a service unit."""
     if not shutil.which("journalctl"):
         return False, "journalctl is not installed."
-    if not unit or not unit.endswith(".service") or "/" in unit:
+    if not unit or unit.startswith("-") or not _SAFE_UNIT_RE.match(unit):
         return False, "Invalid service unit."
 
     cmd = ["journalctl"]
     if scope == "user":
         cmd.append("--user")
     cmd.extend(["-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso"])
-    ok, out = _run_cmd(cmd, timeout=5.0)
-    if not ok:
-        return False, out or "Could not read journal logs."
-    return True, out.strip() or "(No recent log entries for this service)"
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=5.0, env=_C_ENV)
+        if res.returncode != 0:
+            return False, (res.stderr or res.stdout).strip() or "Could not read journal logs."
+        text = res.stdout.strip()
+        if text:
+            return True, text
+        hint = res.stderr.strip()
+        if hint:
+            return True, hint
+        return True, "(No recent log entries for this service)"
+    except Exception as e:
+        return False, str(e)

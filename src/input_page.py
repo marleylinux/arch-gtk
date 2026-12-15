@@ -4,8 +4,9 @@ import threading
 from gi.repository import Adw, GLib, Gtk, Pango
 
 import input_backend
+import peripherals
 import pkg_install
-from widgets import _build_section_header, prevent_scroll_hijack
+from widgets import _build_section_header, create_companion_section, populate_companion_section, prevent_scroll_hijack
 
 
 class InputPageController:
@@ -254,7 +255,7 @@ class InputPageController:
         rate_top.append(self.rate_badge)
         kb_card.append(rate_top)
 
-        self.rate_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 80, 1)
+        self.rate_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 100, 1)
         self.rate_scale.set_draw_value(False)
         self.rate_scale.connect("value-changed", self._on_rate_changed)
         prevent_scroll_hijack(self.rate_scale)
@@ -279,7 +280,7 @@ class InputPageController:
         kb_card.append(self.delay_scale)
         main_box.append(kb_card)
 
-        # Save switch (shown on Hyprland) + Apply button bar
+        # Save switch (shown on WMs with opt-in config saving) + Apply button bar
         self.grp_save = Adw.PreferencesGroup()
         self.grp_save.set_margin_top(12)
         self.grp_save.set_visible(False)
@@ -307,6 +308,9 @@ class InputPageController:
         btn_bar.append(self.btn_apply)
         main_box.append(btn_bar)
 
+        self.companion_section = create_companion_section()
+        main_box.append(self.companion_section)
+
         return scrolled
 
     # ── Async State Load ───────────────────────────────────────────────────────
@@ -317,12 +321,16 @@ class InputPageController:
         self._refreshing = True
 
         def worker():
-            state = input_backend.get_input_state()
-            GLib.idle_add(self._apply_state, state)
+            try:
+                state = input_backend.get_input_state()
+                recs = peripherals.get_recommendations_for_tab("input")
+            except Exception as e:
+                state, recs = {"available": False, "backend": "unsupported", "note": str(e)}, []
+            GLib.idle_add(self._apply_state, state, recs)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict) -> bool:
+    def _apply_state(self, state: dict, recs: list[dict] | None = None) -> bool:
         self._refreshing = False
         self._state = state
 
@@ -353,25 +361,34 @@ class InputPageController:
             self.notice_banner.set_visible(False)
 
         self.touchpad_section.set_visible(bool(state.get("has_touchpad")))
+        is_wayfire = state.get("backend") == "wayfire"
+        self.row_tp_nat.set_visible(not is_wayfire)
+        self.row_nat_scroll.set_subtitle(
+            "Reverse scroll direction (shared across mouse and touchpad on Wayfire)"
+            if is_wayfire
+            else "Reverse scroll wheel direction"
+        )
 
         overrides = state.get("device_overrides") or []
         if overrides:
             devs = [""] + [o["name"] for o in overrides]
             labels = ["All Mice (Global)"] + [f"{o['name']} (Config Override)" for o in overrides]
-            if labels != self._target_labels:
-                self._target_labels = list(labels)
-                self._target_devices = list(devs)
-                self.row_mouse_target.set_model(Gtk.StringList.new(labels))
-            else:
-                self._target_devices = list(devs)
-            # Pre-select the user's overridden mouse so sensitivity changes take effect immediately
-            first_ov = overrides[0]
-            self._draft["target_device"] = first_ov["name"]
-            if first_ov.get("sensitivity") is not None:
-                self._draft["sensitivity"] = float(first_ov["sensitivity"])
             self._updating = True
-            self.row_mouse_target.set_selected(1)
-            self._updating = False
+            try:
+                if labels != self._target_labels:
+                    self._target_labels = list(labels)
+                    self._target_devices = list(devs)
+                    self.row_mouse_target.set_model(Gtk.StringList.new(labels))
+                else:
+                    self._target_devices = list(devs)
+                # Pre-select the user's overridden mouse so sensitivity changes take effect immediately
+                first_ov = overrides[0]
+                self._draft["target_device"] = first_ov["name"]
+                if first_ov.get("sensitivity") is not None:
+                    self._draft["sensitivity"] = float(first_ov["sensitivity"])
+                self.row_mouse_target.set_selected(1)
+            finally:
+                self._updating = False
             self.row_mouse_target.set_visible(True)
         else:
             self._draft["target_device"] = ""
@@ -381,13 +398,15 @@ class InputPageController:
         self.grp_save.set_visible(can_save)
         if can_save:
             self.row_save.set_subtitle(state.get("save_label", "Save to config"))
-            if not self._save_switch_initialized or state.get("save_exists"):
+            if not self._save_switch_initialized:
                 self._updating = True
                 self.row_save.set_active(bool(state.get("save_exists", False)))
                 self._updating = False
                 self._save_switch_initialized = True
 
         self._sync_controls_from_draft()
+        if recs is not None:
+            populate_companion_section(self.companion_section, self.app, recs)
         return False
 
     def _sync_controls_from_draft(self) -> None:
@@ -506,13 +525,24 @@ class InputPageController:
         save = bool(self._state.get("can_save") and self.row_save.get_active())
 
         def worker():
-            ok, msg = input_backend.apply_input_settings(backend, cfg, save=save)
-            GLib.idle_add(self._on_apply_done, ok, msg)
+            try:
+                ok, msg = input_backend.apply_input_settings(backend, cfg, save=save)
+            except Exception as e:
+                ok, msg = False, str(e)
+            GLib.idle_add(self._on_apply_done, ok, msg, cfg)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_apply_done(self, ok: bool, msg: str) -> bool:
+    def _on_apply_done(self, ok: bool, msg: str, applied_cfg: dict | None = None) -> bool:
         self._applying = False
         self.btn_apply.set_sensitive(True)
+        if ok and applied_cfg:
+            target = applied_cfg.get("target_device", "")
+            if target:
+                for ov in (self._state.get("device_overrides") or []):
+                    if ov.get("name") == target:
+                        ov["sensitivity"] = float(applied_cfg.get("sensitivity", 0.0))
+            if isinstance(self._state.get("settings"), dict):
+                self._state["settings"].update(applied_cfg)
         self.app._show_toast(msg if ok else f"Failed to apply: {msg}")
         return False

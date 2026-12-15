@@ -125,6 +125,7 @@ class BluetoothPageController:
         grp_adapter = Adw.PreferencesGroup()
 
         self.row_power = Adw.SwitchRow()
+        self.row_power.set_use_markup(False)
         self.row_power.set_title("Bluetooth")
         self.row_power.set_subtitle("Turn Bluetooth radio on or off")
         self.row_power.set_icon_name("bluetooth-symbolic")
@@ -210,35 +211,65 @@ class BluetoothPageController:
     def on_tab_left(self) -> None:
         self._is_visible_tab = False
         adapter = self._state.get("adapter")
-        if adapter and adapter.get("discovering"):
-            path = adapter["path"]
+        path = getattr(self, "_discovering_path", "") or (
+            adapter["path"] if (adapter and adapter.get("discovering")) else ""
+        )
+        if path:
+            self._discovering_path = ""
             threading.Thread(target=bluetooth.stop_discovery, args=(path,), daemon=True).start()
 
     def cleanup(self) -> None:
-        self.on_tab_left()
+        self._is_visible_tab = False
+        adapter = self._state.get("adapter")
+        path = getattr(self, "_discovering_path", "") or (
+            adapter["path"] if (adapter and adapter.get("discovering")) else ""
+        )
+        if path:
+            self._discovering_path = ""
+            try:
+                bluetooth.stop_discovery(path)
+            except Exception:
+                pass
 
     # ── Async State Loading ────────────────────────────────────────────────────
 
     def refresh_async(self, auto_discover: bool = False) -> None:
         if self._refreshing:
             self._pending_refresh = True
+            if auto_discover:
+                self._pending_auto_discover = True
             return
         self._refreshing = True
         self._pending_refresh = False
+        self._pending_auto_discover = False
 
         def worker():
-            state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
-            if auto_discover and state.get("available"):
-                adapter = state.get("adapter")
-                if adapter and adapter.get("powered") and not adapter.get("discovering"):
-                    bluetooth.start_discovery(adapter["path"])
-                    state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
-            GLib.idle_add(self._apply_state, state)
+            try:
+                state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
+                if auto_discover and self._is_visible_tab and state.get("available"):
+                    adapter = state.get("adapter")
+                    if adapter and adapter.get("powered") and not adapter.get("discovering"):
+                        self._discovering_path = adapter["path"]
+                        bluetooth.start_discovery(adapter["path"])
+                        if not self._is_visible_tab:
+                            self._discovering_path = ""
+                            bluetooth.stop_discovery(adapter["path"])
+                        state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
+            except Exception as e:
+                state = {"available": False, "error": str(e)}
+            GLib.idle_add(self._apply_state, state, True)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict) -> bool:
-        self._refreshing = False
+    def _finish_pending_refresh(self) -> None:
+        if self._pending_refresh:
+            auto = getattr(self, "_pending_auto_discover", False)
+            self._pending_auto_discover = False
+            self.refresh_async(auto_discover=auto)
+
+    def _apply_state(self, state: dict, from_refresh: bool = False) -> bool:
+        if from_refresh:
+            self._refreshing = False
         self._state = state
 
         if not state.get("available"):
@@ -249,7 +280,11 @@ class BluetoothPageController:
             )
             self.btn_install_bt.set_visible(True)
             self.stack.set_visible_child_name("unavailable")
+            self._finish_pending_refresh()
             return False
+
+        if getattr(self.app, "bluetooth_monitor", None):
+            self.app.bluetooth_monitor.ensure_agent_registered()
 
         adapter = state.get("adapter")
         if not adapter:
@@ -258,7 +293,12 @@ class BluetoothPageController:
             self.status_page.set_description("Plug in a Bluetooth dongle or check your hardware.")
             self.btn_install_bt.set_visible(False)
             self.stack.set_visible_child_name("unavailable")
+            self._finish_pending_refresh()
             return False
+
+        if not self._is_visible_tab and adapter.get("discovering"):
+            self._discovering_path = ""
+            threading.Thread(target=bluetooth.stop_discovery, args=(adapter["path"],), daemon=True).start()
 
         self.stack.set_visible_child_name("ready")
         powered = bool(adapter.get("powered", False))
@@ -312,8 +352,7 @@ class BluetoothPageController:
         finally:
             self._updating = False
 
-        if self._pending_refresh:
-            self.refresh_async()
+        self._finish_pending_refresh()
         return False
 
     def _render_devices(self, devices: list[dict]) -> None:
@@ -442,7 +481,11 @@ class BluetoothPageController:
         def worker():
             ok, err = bluetooth.set_powered(path, powered)
             if ok and powered and self._is_visible_tab:
+                self._discovering_path = path
                 bluetooth.start_discovery(path)
+                if not self._is_visible_tab:
+                    self._discovering_path = ""
+                    bluetooth.stop_discovery(path)
             state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
             GLib.idle_add(self._on_power_done, ok, err, powered, state)
 
@@ -465,13 +508,21 @@ class BluetoothPageController:
             return
         discoverable = switch_row.get_active()
         path = adapter["path"]
+        switch_row.set_sensitive(False)
 
         def worker():
             ok, err = bluetooth.set_discoverable(path, discoverable)
-            if not ok:
-                GLib.idle_add(self.app._show_toast, f"Could not update visibility: {err}")
+            state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
+            GLib.idle_add(self._on_discoverable_done, ok, err, state)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_discoverable_done(self, ok: bool, err: str, state: dict) -> bool:
+        self.row_discoverable.set_sensitive(True)
+        if not ok:
+            self.app._show_toast(f"Could not update visibility: {err}")
+        self._apply_state(state)
+        return False
 
     def _on_scan_toggle_clicked(self, _btn) -> None:
         adapter = self._state.get("adapter")
@@ -479,16 +530,24 @@ class BluetoothPageController:
             return
         path = adapter["path"]
         currently_scanning = bool(adapter.get("discovering", False))
+        self.btn_scan.set_sensitive(False)
 
         def worker():
             if currently_scanning:
-                bluetooth.stop_discovery(path)
+                ok, err = bluetooth.stop_discovery(path)
             else:
-                bluetooth.start_discovery(path)
+                ok, err = bluetooth.start_discovery(path)
             state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
-            GLib.idle_add(self._apply_state, state)
+            GLib.idle_add(self._on_scan_toggle_done, ok, err, state)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_scan_toggle_done(self, ok: bool, err: str, state: dict) -> bool:
+        self.btn_scan.set_sensitive(True)
+        if not ok and err:
+            self.app._show_toast(f"Scan error: {err}")
+        self._apply_state(state)
+        return False
 
     def _toggle_connect(self, dev: dict) -> None:
         path = dev["path"]

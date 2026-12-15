@@ -9,17 +9,22 @@ import xml.etree.ElementTree as ET
 log = logging.getLogger(__name__)
 
 _UFW_TUPLE_RE = re.compile(
-    r"^###\s+tuple\s+###\s+(allow|deny|reject|limit)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(in|out)"
+    r"^###\s+tuple\s+###\s+(allow|deny|reject|limit)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(in|out)(?:\s|$)"
 )
 _SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
 _PORT_RANGE_RE = re.compile(r"^(\d{1,5})(?::(\d{1,5}))?$")
 
 
+_C_ENV = {**os.environ, "LC_ALL": "C"}
+
+
 def _run_cmd(args: list[str], timeout: float = 15.0) -> tuple[bool, str]:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=_C_ENV)
         if res.returncode == 0:
             return True, res.stdout
+        if args and args[0] == "pkexec" and res.returncode == 126:
+            return False, "Authentication dismissed"
         return False, (res.stderr or res.stdout).strip()
     except FileNotFoundError:
         return False, f"{args[0]} not found"
@@ -128,12 +133,16 @@ def _read_ufw_state() -> dict:
 
     # Merge IPv4 + IPv6 rules cleanly
     merged: dict[tuple[str, str, str, str], dict] = {}
+    rules_unreadable = False
     for path, ver in (("/etc/ufw/user.rules", "IPv4"), ("/etc/ufw/user6.rules", "IPv6")):
         if not os.path.isfile(path):
             continue
         try:
             with open(path, "r") as f:
                 parsed = parse_ufw_rules_text(f.read(), ip_version=ver)
+        except PermissionError:
+            rules_unreadable = True
+            parsed = []
         except OSError:
             parsed = []
         for r in parsed:
@@ -148,6 +157,7 @@ def _read_ufw_state() -> dict:
         "backend": "ufw",
         "backend_label": "UFW (Uncomplicated Firewall)",
         "enabled": enabled,
+        "rules_unreadable": rules_unreadable and not merged,
         "default_incoming": default_in,
         "default_outgoing": default_out,
         "zone": "",
@@ -289,7 +299,7 @@ def get_firewall_state() -> dict:
     }
 
 
-def _pkexec_run(args: list[str], timeout: float = 25.0) -> tuple[bool, str]:
+def _pkexec_run(args: list[str], timeout: float = 90.0) -> tuple[bool, str]:
     if not shutil.which("pkexec"):
         return False, "pkexec (polkit) is required to modify firewall settings."
     ok, out = _run_cmd(["pkexec", *args], timeout=timeout)
@@ -351,15 +361,17 @@ def delete_firewall_rule(backend: str, rule: dict) -> tuple[bool, str]:
         return False, "Invalid rule"
 
     if backend == "ufw":
+        direction = str(rule.get("direction") or "in").strip().lower()
+        dir_args = ["out"] if direction == "out" else []
         source = str(rule.get("source") or "Anywhere").strip()
         port = str(rule.get("port") or "").strip()
         proto = str(rule.get("proto") or "any").strip().lower()
         if source and source != "Anywhere" and port:
-            cmd = ["ufw", "--force", "delete", action, "from", source, "to", "any", "port", port]
+            cmd = ["ufw", "--force", "delete", action, *dir_args, "from", source, "to", "any", "port", port]
             if proto in ("tcp", "udp"):
                 cmd.extend(["proto", proto])
             return _pkexec_run(cmd)
-        return _pkexec_run(["ufw", "--force", "delete", action, spec])
+        return _pkexec_run(["ufw", "--force", "delete", action, *dir_args, spec])
 
     if backend == "firewalld":
         ok_act, out_act = _run_cmd(["systemctl", "is-active", "firewalld"], timeout=3.0)

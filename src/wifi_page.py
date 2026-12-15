@@ -21,6 +21,7 @@ class WifiPageController:
         self._busy_ssids: set[str] = set()
         self._busy_eth: set[str] = set()
         self._busy_vpns: set[str] = set()
+        self._busy_dns = False
         self._revealed_chips: set[str] = set()
         self._saved_rows: list[Gtk.Widget] = []
         self._dns_combo_labels: list[str] = []
@@ -316,13 +317,19 @@ class WifiPageController:
     def refresh_async(self, rescan: bool = False) -> None:
         if self._refreshing:
             self._pending_refresh = True
+            if rescan:
+                self._pending_rescan = True
             return
         self._refreshing = True
         self._pending_refresh = False
+        self._pending_rescan = False
 
         def worker():
-            state = wifi.get_wifi_state(rescan=rescan)
-            GLib.idle_add(self._apply_state, state)
+            try:
+                state = wifi.get_wifi_state(rescan=rescan)
+            except Exception as e:
+                state = {"available": False, "error": str(e)}
+            GLib.idle_add(self._apply_state, state, True)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -351,8 +358,15 @@ class WifiPageController:
         self._apply_state(state)
         return False
 
-    def _apply_state(self, state: dict) -> bool:
-        self._refreshing = False
+    def _finish_pending_refresh(self) -> None:
+        if self._pending_refresh:
+            rescan = getattr(self, "_pending_rescan", False)
+            self._pending_rescan = False
+            self.refresh_async(rescan=rescan)
+
+    def _apply_state(self, state: dict, from_refresh: bool = False) -> bool:
+        if from_refresh:
+            self._refreshing = False
         self._state = state
 
         if not state.get("available"):
@@ -363,7 +377,11 @@ class WifiPageController:
             )
             self.btn_install_nm.set_visible(True)
             self.stack.set_visible_child_name("unavailable")
+            self._finish_pending_refresh()
             return False
+
+        if getattr(self.app, "wifi_monitor", None):
+            self.app.wifi_monitor.start()
 
         eth_devices = state.get("ethernet_devices", [])
         has_wifi = bool(state.get("has_device"))
@@ -373,6 +391,7 @@ class WifiPageController:
             self.status_page.set_description("No Ethernet or Wi-Fi hardware was detected on this machine.")
             self.btn_install_nm.set_visible(False)
             self.stack.set_visible_child_name("unavailable")
+            self._finish_pending_refresh()
             return False
 
         self.stack.set_visible_child_name("ready")
@@ -427,8 +446,7 @@ class WifiPageController:
         finally:
             self._updating = False
 
-        if self._pending_refresh:
-            self.refresh_async(rescan=False)
+        self._finish_pending_refresh()
         return False
 
     def _render_ethernet(self, eth_devices: list[dict]) -> None:
@@ -829,7 +847,11 @@ class WifiPageController:
             row = Adw.ActionRow()
             row.set_use_markup(False)
             row.set_title(prof["name"])
-            row.set_subtitle("Active • Auto-connect" if prof["active"] else ("Auto-connect enabled" if prof["autoconnect"] else "Manual connect"))
+            if prof["active"]:
+                sub = "Active • Auto-connect" if prof["autoconnect"] else "Active • Manual connect"
+            else:
+                sub = "Auto-connect enabled" if prof["autoconnect"] else "Manual connect"
+            row.set_subtitle(sub)
             row.set_icon_name("network-wireless-symbolic")
 
             sw_auto = Gtk.Switch()
@@ -901,7 +923,12 @@ class WifiPageController:
         if ssid in self._busy_ssids:
             return
         if net["saved"] or not net["secured"]:
-            self._connect_async(ssid, password=None, saved_name=net["profile_name"])
+            self._connect_async(
+                ssid,
+                password=None,
+                saved_name=net["profile_name"],
+                saved_uuid=net.get("profile_uuid", ""),
+            )
         else:
             self._prompt_password(net)
 
@@ -986,6 +1013,7 @@ class WifiPageController:
         ssid: str,
         password: str | None = None,
         saved_name: str = "",
+        saved_uuid: str = "",
         hidden: bool = False,
     ) -> None:
         self._busy_ssids.add(ssid)
@@ -998,6 +1026,7 @@ class WifiPageController:
                 ssid=ssid,
                 password=password,
                 saved_name=saved_name,
+                saved_uuid=saved_uuid,
                 hidden=hidden,
                 device=device,
             )
@@ -1024,6 +1053,7 @@ class WifiPageController:
             ok, err = wifi.set_autoconnect(prof["uuid"], enabled)
             if not ok:
                 GLib.idle_add(self.app._show_toast, f"Failed to update auto-connect: {err}")
+            GLib.idle_add(self.refresh_async, False)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1143,6 +1173,11 @@ class WifiPageController:
         dialog.present(self.app.win)
 
     def _apply_dns_async(self, uuid: str, servers: str, label: str) -> bool:
+        if self._busy_dns:
+            return False
+        self._busy_dns = True
+        self.row_dns.set_sensitive(False)
+        self.btn_custom_dns.set_sensitive(False)
         self.app._show_toast("Applying DNS settings…")
 
         def worker():
@@ -1154,11 +1189,18 @@ class WifiPageController:
         return False
 
     def _on_dns_done(self, ok: bool, err: str, label: str, state: dict) -> bool:
+        self._busy_dns = False
+        self.row_dns.set_sensitive(True)
+        self.btn_custom_dns.set_sensitive(True)
         if ok:
             self.app._show_toast("DNS reset to Automatic (DHCP)" if label == "auto" else "DNS updated")
         else:
             self.app._show_toast(f"DNS update failed: {err}")
         self._apply_state(state)
+        return False
+
+    def _render_dns_and_vpn_deferred(self) -> bool:
+        self._render_dns_and_vpn(self._state)
         return False
 
     def _on_vpn_toggled(self, _switch: Gtk.Switch, active: bool, vpn: dict) -> bool:
@@ -1168,7 +1210,7 @@ class WifiPageController:
         if uuid in self._busy_vpns:
             return True
         self._busy_vpns.add(uuid)
-        self._render_dns_and_vpn(self._state)
+        GLib.idle_add(self._render_dns_and_vpn_deferred)
 
         def worker():
             ok, err = wifi.set_vpn_active(uuid, active)
@@ -1193,7 +1235,7 @@ class WifiPageController:
         if "tailscale" in self._busy_vpns:
             return True
         self._busy_vpns.add("tailscale")
-        self._render_dns_and_vpn(self._state)
+        GLib.idle_add(self._render_dns_and_vpn_deferred)
 
         def worker():
             ok, err = wifi.set_tailscale_active(active)

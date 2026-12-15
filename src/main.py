@@ -49,6 +49,7 @@ class ArchGtkApp(Adw.Application):
         # Live CPU and network baselines
         self.prev_idle = 0.0
         self.prev_total = 0.0
+        self._prev_net_iface: str | None = None
         self._prev_net_rx: int | None = None
         self._prev_net_tx: int | None = None
         self._prev_net_time: float = 0.0
@@ -84,11 +85,22 @@ class ArchGtkApp(Adw.Application):
                 with open(self.ui_config_path, "r") as f:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
+                    defaults = make_default_ui_settings()
                     for k, v in loaded.items():
-                        if k == "show_items" and isinstance(v, dict):
-                            self.ui_settings["show_items"].update(v)
-                        else:
-                            self.ui_settings[k] = v
+                        if k == "show_items":
+                            if isinstance(v, dict):
+                                for sk, sv in v.items():
+                                    if isinstance(sv, bool):
+                                        self.ui_settings["show_items"][sk] = sv
+                        elif k == "refresh_interval":
+                            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                                self.ui_settings[k] = v
+                        elif k == "sidebar_expanded":
+                            if isinstance(v, list):
+                                self.ui_settings[k] = [x for x in v if isinstance(x, str)]
+                        elif k in defaults:
+                            if type(v) is type(defaults[k]):
+                                self.ui_settings[k] = v
             except Exception as e:
                 log.warning("Failed to load UI settings: %s", e)
 
@@ -372,8 +384,19 @@ class ArchGtkApp(Adw.Application):
             self._timer_id = None
 
         interval = self.ui_settings.get("refresh_interval", 2000)
+        if not isinstance(interval, int) or isinstance(interval, bool):
+            interval = 2000
         if interval > 0:
             self._timer_id = GLib.timeout_add(interval, self._on_telemetry_tick)
+
+        live_badge = getattr(self, "live_badge", None)
+        if live_badge is not None:
+            if interval > 0:
+                live_badge.set_label("● Live")
+                live_badge.remove_css_class("off")
+            else:
+                live_badge.set_label("● Manual")
+                live_badge.add_css_class("off")
 
     def _on_telemetry_tick(self) -> bool:
         try:
@@ -402,11 +425,17 @@ class ArchGtkApp(Adw.Application):
 
             now = time.monotonic()
             net_rate_str = ""
-            if self._prev_net_rx is not None and now > self._prev_net_time:
+            if (
+                self._prev_net_rx is not None
+                and self._prev_net_iface == net_iface
+                and net_iface != "None"
+                and now > self._prev_net_time
+            ):
                 dt = now - self._prev_net_time
                 rx_rate = max(0.0, (net_rx - self._prev_net_rx) / dt)
                 tx_rate = max(0.0, (net_tx - self._prev_net_tx) / dt)
                 net_rate_str = f"Live: {backend.format_bytes_short(rx_rate)}/s ↓  {backend.format_bytes_short(tx_rate)}/s ↑"
+            self._prev_net_iface = net_iface
             self._prev_net_rx = net_rx
             self._prev_net_tx = net_tx
             self._prev_net_time = now
@@ -533,14 +562,18 @@ class ArchGtkApp(Adw.Application):
         action_theme.connect("change-state", self.on_theme_color_changed)
         self.add_action(action_theme)
 
-        self.on_theme_color_changed(action_theme, GLib.Variant.new_string(initial_theme))
+        self._applying_initial_theme = True
+        try:
+            self.on_theme_color_changed(action_theme, GLib.Variant.new_string(initial_theme))
+        finally:
+            self._applying_initial_theme = False
 
     def on_theme_color_changed(self, action, state) -> None:
         action.set_state(state)
         color = state.get_string()
 
         self.ui_settings["theme"] = color
-        if not self._resetting:
+        if not self._resetting and not getattr(self, "_applying_initial_theme", False):
             self._save_ui_settings()
 
         palette = THEME_PALETTES.get(color, THEME_PALETTES["default"])
@@ -665,6 +698,7 @@ class ArchGtkApp(Adw.Application):
                 pass
         if hasattr(self, "toast_overlay") and self.toast_overlay:
             toast = Adw.Toast.new(message)
+            toast.set_use_markup(False)
             toast.set_timeout(2)
             self._current_toast = toast
             self.toast_overlay.add_toast(toast)
@@ -863,7 +897,7 @@ class ArchGtkApp(Adw.Application):
                         path += ".png"
                     self.take_overview_screenshot(path)
         except GLib.Error as e:
-            if e.code != Gtk.DialogError.DISMISSED:
+            if not e.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
                 log.error("Screenshot file save error: %s", e)
                 self._show_toast(f"Screenshot failed: {e.message}")
         except Exception as e:
@@ -923,7 +957,9 @@ class ArchGtkApp(Adw.Application):
                 self._show_toast("Failed to render screenshot texture")
                 return
 
-            texture.save_to_png(path)
+            if not texture.save_to_png(path):
+                self._show_toast("Screenshot failed: could not write PNG file")
+                return
             self._show_toast(f"Saved screenshot: {os.path.basename(path)}")
         except Exception as e:
             log.error("Failed to save screenshot: %s", e)

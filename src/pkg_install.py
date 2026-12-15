@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -9,8 +10,8 @@ from gi.repository import Gtk
 
 log = logging.getLogger(__name__)
 
-_SAFE_PKG_RE = re.compile(r"^[a-zA-Z0-9@._+-]{1,64}$")
-_SAFE_SVC_RE = re.compile(r"^[a-zA-Z0-9@._-]{1,64}$")
+_SAFE_PKG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9@._+-]{0,63}$")
+_SAFE_SVC_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9@._-]{0,63}$")
 
 
 def launch_in_terminal(cmd_str: str) -> tuple[bool, str]:
@@ -33,28 +34,45 @@ def launch_in_terminal(cmd_str: str) -> tuple[bool, str]:
 
     order = list(known.keys())
     user_term_raw = (os.environ.get("TERMINAL") or "").strip()
-    user_term = os.path.basename(user_term_raw)
-    if user_term in known:
-        order.remove(user_term)
-        order.insert(0, user_term)
-    elif user_term_raw and shutil.which(user_term_raw):
-        known[user_term_raw] = [user_term_raw, "-e", "bash", "-c", shell_script]
-        order.insert(0, user_term_raw)
+    if user_term_raw:
+        try:
+            user_parts = shlex.split(user_term_raw)
+        except ValueError:
+            user_parts = [user_term_raw]
+        if user_parts:
+            user_bin = user_parts[0]
+            user_base = os.path.basename(user_bin)
+            if user_base in known and len(user_parts) == 1:
+                if shutil.which(user_bin):
+                    known[user_bin] = [user_bin] + known[user_base][1:]
+                    if user_bin in order:
+                        order.remove(user_bin)
+                    order.insert(0, user_bin)
+            elif shutil.which(user_bin):
+                custom_key = user_term_raw
+                known[custom_key] = user_parts + ["-e", "bash", "-c", shell_script]
+                order.insert(0, custom_key)
 
-    for binary in order:
+    for key in order:
+        binary = known[key][0]
         if shutil.which(binary):
             try:
-                subprocess.Popen(known[binary], start_new_session=True)
-                return True, f"Opened {binary} running `{cmd_str}`"
+                subprocess.Popen(known[key], start_new_session=True)
+                return True, f"Opened {os.path.basename(binary)} running `{cmd_str}`"
             except Exception as e:
                 log.warning("Failed to launch %s: %s", binary, e)
 
-    return False, f"No terminal emulator found — run `{cmd_str}` manually."
+    return False, f"No terminal emulator found. Run `{cmd_str}` manually."
 
 
 def build_install_command(packages: list[str], enable_service: str | None = None) -> tuple[bool, str]:
     """Build a safe interactive package install command for Arch (with dnf/apt fallback)."""
-    clean_pkgs = [p.strip() for p in packages if p.strip() and _SAFE_PKG_RE.match(p.strip())]
+    clean_pkgs: list[str] = []
+    for raw in packages:
+        p = raw.strip()
+        if not p or not _SAFE_PKG_RE.match(p):
+            return False, "Invalid package name"
+        clean_pkgs.append(p)
     if not clean_pkgs:
         return False, "Invalid package name"
 

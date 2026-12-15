@@ -252,14 +252,25 @@ class FirewallPageController:
         if not rules:
             empty = Adw.ActionRow()
             empty.set_use_markup(False)
-            fwd_stopped = self._state.get("backend") == "firewalld" and not self._state.get("enabled")
-            if fwd_stopped:
-                empty.set_title("firewalld is currently disabled")
-                empty.set_subtitle("Turn on Firewall Protection above to view and manage firewalld rules")
+            backend = self._state.get("backend")
+            enabled = bool(self._state.get("enabled"))
+            if not enabled:
+                label = "firewalld" if backend == "firewalld" else "UFW"
+                empty.set_title(f"{label} is currently disabled")
+                empty.set_subtitle(
+                    "Turn on Firewall Protection above to filter incoming traffic"
+                    if backend != "firewalld"
+                    else "Turn on Firewall Protection above to view and manage firewalld rules"
+                )
+            elif self._state.get("rules_unreadable"):
+                empty.set_title("Existing UFW rules require root to list")
+                empty.set_subtitle(
+                    "UFW rule files are root-only on this system. You can still add rules above, or run `sudo ufw status` in terminal."
+                )
             else:
                 empty.set_title("No custom port rules")
                 empty.set_subtitle(
-                    "All unsolicited incoming connections are blocked by default — click Add Rule to open a port (like SSH 22 or KDE Connect)"
+                    "All unsolicited incoming connections are blocked by default. Click Add Rule to open a port (like SSH 22 or KDE Connect)."
                 )
             empty.set_icon_name("security-high-symbolic")
             self.rules_list.append(empty)
@@ -269,7 +280,8 @@ class FirewallPageController:
             row = Adw.ActionRow()
             row.set_use_markup(False)
             row.set_title(rule["spec"])
-            row.set_subtitle(f"From {rule['source']}  •  {rule['ip_version']}")
+            dir_tag = "Outbound  •  " if rule.get("direction") == "out" else ""
+            row.set_subtitle(f"{dir_tag}From {rule['source']}  •  {rule['ip_version']}")
 
             pill = Gtk.Label(label=rule["action"].capitalize())
             pill.set_valign(Gtk.Align.CENTER)
@@ -323,7 +335,7 @@ class FirewallPageController:
 
         dialog = Adw.AlertDialog.new(
             "Add Firewall Rule",
-            "Enter a port (e.g. 22, 8080), port range (e.g. 1714:1764 for KDE Connect), or service name (e.g. ssh, http).",
+            "Enter a port (e.g. 22, 8080), port range with TCP/UDP selected (e.g. 1714:1764 for KDE Connect), or service name (e.g. ssh, http).",
         )
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -360,7 +372,7 @@ class FirewallPageController:
         dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
 
         def on_response(_d, response):
-            if response != "add":
+            if response != "add" or self._busy:
                 return
             port_val = port_entry.get_text().strip()
             proto_map = {0: "any", 1: "tcp", 2: "udp"}
@@ -400,7 +412,7 @@ class FirewallPageController:
         dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_response(_d, response):
-            if response != "delete":
+            if response != "delete" or self._busy:
                 return
             self._set_busy(True)
 

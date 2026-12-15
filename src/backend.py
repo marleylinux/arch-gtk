@@ -142,18 +142,22 @@ def get_de_wm() -> tuple[str, str]:
     """Detect Desktop Environment and Window Manager / Compositor."""
     raw_de = os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("DESKTOP_SESSION") or ""
     de_upper = raw_de.upper()
-    if "GNOME" in de_upper:
-        de = "GNOME"
-    elif "KDE" in de_upper or "PLASMA" in de_upper:
-        de = "KDE Plasma"
-    elif "XFCE" in de_upper:
-        de = "XFCE"
-    elif "MATE" in de_upper:
-        de = "MATE"
+    if "BUDGIE" in de_upper:
+        de = "Budgie"
     elif "CINNAMON" in de_upper:
         de = "Cinnamon"
+    elif "MATE" in de_upper:
+        de = "MATE"
+    elif "XFCE" in de_upper:
+        de = "XFCE"
+    elif "LXQT" in de_upper:
+        de = "LXQt"
     elif "COSMIC" in de_upper:
         de = "COSMIC"
+    elif "KDE" in de_upper or "PLASMA" in de_upper:
+        de = "KDE Plasma"
+    elif "GNOME" in de_upper:
+        de = "GNOME"
     elif "HYPRLAND" in de_upper:
         de = "Hyprland"
     elif "SWAY" in de_upper:
@@ -181,13 +185,18 @@ def get_de_wm() -> tuple[str, str]:
         wm = "Sway"
     elif os.environ.get("I3SOCK"):
         wm = "i3wm"
+    elif os.environ.get("WAYFIRE_CONFIG_FILE"):
+        wm = "Wayfire"
 
     if wm == "Unknown WM":
         try:
+            my_uid = os.getuid()
             processes = set()
             for pid_str in os.listdir("/proc"):
                 if pid_str.isdigit():
                     try:
+                        if os.stat(f"/proc/{pid_str}").st_uid != my_uid:
+                            continue
                         with open(f"/proc/{pid_str}/comm", "r") as f:
                             processes.add(f.read().strip().lower())
                     except Exception:
@@ -196,8 +205,8 @@ def get_de_wm() -> tuple[str, str]:
             known_wms = [
                 ("hyprland", "Hyprland"),
                 ("niri", "Niri"),
-                ("sway", "Sway"),
                 ("swayfx", "SwayFX"),
+                ("sway", "Sway"),
                 ("river", "River"),
                 ("labwc", "labwc"),
                 ("wayfire", "Wayfire"),
@@ -208,6 +217,7 @@ def get_de_wm() -> tuple[str, str]:
                 ("kwin", "KWin"),
                 ("gnome-shell", "Mutter"),
                 ("mutter", "Mutter"),
+                ("budgie-wm", "Budgie WM"),
                 ("cinnamon", "Muffin"),
                 ("muffin", "Muffin"),
                 ("marco", "Marco"),
@@ -325,7 +335,13 @@ def get_terminal() -> str:
         "st": "st",
     }
     wrappers = {"bash", "zsh", "fish", "sh", "dash", "python3", "python", "sudo", "env", "app.py", "arch-gtk"}
-    non_terminals = {"systemd", "init", "hyprland", "sway", "niri", "river", "wayfire", "labwc", "dwl", "gnome-shell", "plasmashell", "kwin_wayland", "kwin_x11", "dbus-daemon", "rofi", "wofi", "fuzzel", "tofi", "walker"}
+    non_terminals = {
+        "systemd", "init", "hyprland", "sway", "swayfx", "niri", "river", "wayfire",
+        "labwc", "dwl", "i3", "bspwm", "awesome", "openbox", "xfwm4", "xfce4-panel",
+        "cinnamon", "gnome-shell", "plasmashell", "kwin_wayland", "kwin_x11",
+        "dbus-daemon", "rofi", "wofi", "fuzzel", "tofi", "walker", "dmenu",
+        "waybar", "uwsm", "ags", "quickshell",
+    }
 
     try:
         ppid = os.getppid()
@@ -358,8 +374,10 @@ def get_terminal() -> str:
             elif comm_lower in non_terminals:
                 return "Desktop"
             else:
+                if comm_lower in nicenames:
+                    return nicenames[comm_lower]
                 for k, v in nicenames.items():
-                    if k in comm_lower:
+                    if len(k) >= 4 and k in comm_lower:
                         return v
                 return comm.capitalize()
     except Exception:
@@ -502,6 +520,14 @@ def get_battery_info() -> tuple[int | None, str]:
         try:
             for supply in sorted(os.listdir(power_path)):
                 if supply.startswith("BAT") or "battery" in supply.lower():
+                    scope_path = f"{power_path}/{supply}/scope"
+                    if os.path.exists(scope_path):
+                        try:
+                            with open(scope_path, "r") as f:
+                                if f.read().strip().lower() == "device":
+                                    continue
+                        except Exception:
+                            pass
                     cap_path = f"{power_path}/{supply}/capacity"
                     stat_path = f"{power_path}/{supply}/status"
                     if os.path.exists(cap_path):
@@ -541,8 +567,11 @@ def get_live_cpu_utilization() -> tuple[float, float]:
 
 
 def get_cpu_temp() -> float | None:
-    """Read CPU package/die temperature from hwmon, preferring Tctl/Tdie/Package labels."""
+    """Read CPU package/die temperature from hwmon, preferring real CPU drivers over acpitz."""
     preferred_labels = ("tctl", "tdie", "package id 0", "cpu")
+    driver_priority = {"k10temp": 0, "zenpower": 0, "coretemp": 0, "fam15h_power": 1, "acpitz": 2}
+    best_prio = 99
+    best_temp: float | None = None
     try:
         hwmon = "/sys/class/hwmon"
         if os.path.exists(hwmon):
@@ -553,7 +582,8 @@ def get_cpu_temp() -> float | None:
                     continue
                 with open(name_path, "r") as f:
                     name = f.read().strip()
-                if name not in ("coretemp", "k10temp", "zenpower", "acpitz"):
+                prio = driver_priority.get(name)
+                if prio is None or prio >= best_prio:
                     continue
 
                 inputs = sorted(
@@ -561,6 +591,7 @@ def get_cpu_temp() -> float | None:
                     if fn.startswith("temp") and fn.endswith("_input")
                 )
                 fallback_temp = None
+                preferred_temp = None
                 for fn in inputs:
                     prefix = fn[:-6]  # strip _input
                     label_path = f"{base}/{prefix}_label"
@@ -579,12 +610,17 @@ def get_cpu_temp() -> float | None:
                     if fallback_temp is None:
                         fallback_temp = temp_c
                     if any(pref in label for pref in preferred_labels):
-                        return temp_c
-                if fallback_temp is not None:
-                    return fallback_temp
+                        preferred_temp = temp_c
+                        break
+                chosen = preferred_temp if preferred_temp is not None else fallback_temp
+                if chosen is not None:
+                    best_prio = prio
+                    best_temp = chosen
+                    if best_prio == 0:
+                        return best_temp
     except Exception:
         pass
-    return None
+    return best_temp
 
 
 def get_live_cpu_clocks() -> list[float]:
@@ -724,18 +760,19 @@ def get_network_io() -> tuple[str, int, int]:
     active_iface = "None"
     rx_bytes = 0
     tx_bytes = 0
+    virtual_prefixes = ("lo", "docker", "virbr", "veth", "br-", "tailscale", "wg", "tun", "tap", "podman")
     try:
         if os.path.exists("/proc/net/dev"):
             with open("/proc/net/dev", "r") as f:
                 lines = f.readlines()
 
-            max_bytes = -1
+            best_score = (-1, -1)
             for line in lines[2:]:
                 if ":" not in line:
                     continue
                 iface, data = line.split(":", 1)
                 iface = iface.strip()
-                if iface == "lo":
+                if iface == "lo" or any(iface.startswith(p) for p in virtual_prefixes):
                     continue
                 parts = data.split()
                 if len(parts) >= 9:
@@ -743,13 +780,23 @@ def get_network_io() -> tuple[str, int, int]:
                         rx = int(parts[0])
                         tx = int(parts[8])
                         total = rx + tx
-                        if total > max_bytes:
-                            max_bytes = total
-                            active_iface = iface
-                            rx_bytes = rx
-                            tx_bytes = tx
                     except ValueError:
+                        continue
+                    oper = ""
+                    try:
+                        with open(f"/sys/class/net/{iface}/operstate", "r") as sf:
+                            oper = sf.read().strip().lower()
+                    except OSError:
                         pass
+                    is_up = 1 if oper == "up" else 0
+                    if not is_up and total == 0:
+                        continue
+                    score = (is_up, total)
+                    if score > best_score:
+                        best_score = score
+                        active_iface = iface
+                        rx_bytes = rx
+                        tx_bytes = tx
     except Exception:
         pass
     return active_iface, rx_bytes, tx_bytes

@@ -52,7 +52,7 @@ SIDEBAR_CATEGORIES: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
         "applications-graphics-symbolic",
         [
             ("wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic", "wallpaper background image picture hyprpaper swww awww swaybg desktop"),
-            ("appearance", "Themes", "preferences-desktop-appearance-symbolic", "themes appearance nwg-look gtk icons cursor font dark light scaling"),
+            ("appearance", "Themes", "preferences-desktop-appearance-symbolic", "themes appearance gtk icons cursor font dark light scaling"),
             ("apps", "Apps & Startup", "application-x-executable-symbolic", "apps default browser files editor startup autostart login"),
         ],
     ),
@@ -417,10 +417,6 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         if not q:
             return
         tokens = q.split()
-        settings_kw = "settings preferences reset factory refresh rate accent theme color about"
-        if all(t in settings_kw for t in tokens):
-            _select_page("settings")
-            return
         for page_id, kw in nav_keywords.items():
             if all(t in kw for t in tokens):
                 parent = nav_parent_cat.get(page_id)
@@ -428,6 +424,10 @@ def build_main_window(app) -> Adw.ApplicationWindow:
                     _set_category_expanded(parent, True, persist=True)
                 _select_page(page_id)
                 return
+        settings_kw = "settings preferences reset factory refresh rate accent theme color about"
+        if all(t in settings_kw for t in tokens):
+            _select_page("settings")
+            return
 
     sidebar_search.connect("search-changed", _on_search_changed)
     sidebar_search.connect("activate", _on_search_activate)
@@ -475,9 +475,9 @@ def build_main_window(app) -> Adw.ApplicationWindow:
 
     app.window_title = Adw.WindowTitle()
     app.window_title.set_title("Dashboard")
-    app.window_title.set_subtitle(
-        f"{app.current_stats.get('username', 'user')}@{app.current_stats.get('hostname', 'host')}"
-    )
+    init_usr = app.ui_settings.get("custom_username") or app.current_stats.get("username", "user")
+    init_host = app.ui_settings.get("custom_hostname") or app.current_stats.get("hostname", "host")
+    app.window_title.set_subtitle(f"{init_usr}@{init_host}")
     content_header.set_title_widget(app.window_title)
 
     content_header.pack_end(app.btn_refresh)

@@ -27,6 +27,7 @@ This supersedes my older `fetch-gtk` app (all the live telemetry and system over
 - **Services**: Browse system and user systemd services, filter by running/failed/enabled, start/stop/restart/enable/disable (with warnings on important ones), and view `journalctl` logs right in the app
 - **Arch Updates**: Separate official (`checkupdates` + `sudo pacman -Syu`) and AUR (`yay`/`paru`) checks, Pacman mirrorlist manager (add, remove, move mirrors to the top, or run `reflector`), cache cleanup (`paccache -rk3`), orphan removal, `.pacnew`/`.pacsave` finder, and recent pacman logs
 - **Missing tools**: If an optional tool isn't installed (like `ufw`, `reflector`, `hyprpaper`/`awww`/`swaybg`, `power-profiles-daemon`/`tuned`, or `udisks2`), the app gives you a button to install it in your terminal instead of just showing a dead screen
+- **Hardware companion hints**: Automatically spots connected brand peripherals (Logitech, Corsair, SteelSeries, HyperX, Razer, ASUS ROG, Keychron, AIO coolers) and suggests the one best official repo tool for that device (`headsetcontrol`, `piper`, `solaar`, `ckb-next`, `openrgb`, `coolercontrol`, `asusctl`), or shows a quiet checkmark if it's already installed
 - **Accent colors**: Same switchable themes as `Ryzenadj-gtk` and `cpupower-gtk` (Adwaita Default, Ryzen Red, DLSS Green, 14nm+++ Blue, Archbtw Blue, Saints Purple, Noctua Brown)
 
 ## How it handles your configs
@@ -42,10 +43,10 @@ Just a heads up: I personally run Hyprland, so that's the only WM I test live. I
 | Environment | Displays | Mouse & Keyboard | Wallpaper | Notes |
 |---|---|---|---|---|
 | **Hyprland** (0.56+ Lua & legacy) | Native (`hyprctl`) | Native (`hyprctl`) | `hyprpaper`, `awww`/`swww`, `swaybg` | Main target (tested live) |
-| **Sway** | Native (`swaymsg`) | Native (`swaymsg`) | Native (`swaymsg`), `awww`/`swww`, `hyprpaper` | Full support |
-| **Niri** | Native (`niri msg`) | Native (`input.kdl`) | `awww`/`swww`, `swaybg`, `hyprpaper` | Full support |
-| **River** (`river-classic` / 0.3) | `wlr-randr` | Native (`riverctl`) | `awww`/`swww`, `swaybg`, `hyprpaper` | Best effort |
-| **Wayfire** | `wlr-randr` | Native (`wayfire.ini`) | `awww`/`swww`, `swaybg`, `hyprpaper` | Best effort |
+| **Sway** | Native (`swaymsg`) | Native (`swaymsg`) | Native (`swaymsg` + `swaybg`), `awww`/`swww` | Full support |
+| **Niri** | Native (`niri msg`) | Native (`input.kdl`) | `awww`/`swww`, `swaybg` | Full support |
+| **River** (`river-classic` / 0.3) | `wlr-randr` | Native (`riverctl`) | `awww`/`swww`, `swaybg` | Best effort |
+| **Wayfire** | `wlr-randr` | Native (`wayfire.ini`) | `awww`/`swww`, `swaybg` | Best effort |
 | **Other wlroots** (`labwc`, `dwl`, Qtile Wayland) | `wlr-randr` | Not supported | `awww`/`swww`, `swaybg` | Best effort |
 | **X11 WMs** (`i3`, `bspwm`, `dwm`, `AwesomeWM`, etc.) | `xrandr` | `xinput` / `xset` / `setxkbmap` | `feh` | Best effort fallback |
 | **Full DEs** (GNOME, KDE Plasma, XFCE, etc.) | Native DE Settings | Native DE Settings | Native DE Settings | All 15 other tabs still work |
@@ -62,7 +63,8 @@ Optional (only install what you actually use, the app will offer to install anyt
 - `bluez` + `bluez-utils` (Bluetooth tab)
 - `ufw` or `firewalld` (Firewall tab)
 - `wlr-randr` or `xorg-xrandr` (Displays on wlroots WMs or X11, not needed on Hyprland, Sway, or Niri)
-- `hyprpaper`, `awww`, `swaybg`, or `feh` (Wallpaper, Sway works natively)
+- `xorg-xinput`, `xorg-xset`, `xorg-setxkbmap` (Mouse & Keyboard on X11 only)
+- `hyprpaper`, `awww`, `swaybg`, or `feh` (Wallpaper; Sway's built in `output bg` uses `swaybg`)
 - `power-profiles-daemon` or `tuned` (Power profiles)
 - `udisks2` (USB mount & eject on Storage tab)
 - `pacman-contrib` (Safe update checks and cache cleaning)

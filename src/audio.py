@@ -4,6 +4,8 @@ import io
 import json
 import logging
 import math
+import os
+import re
 import shutil
 import struct
 import subprocess
@@ -16,6 +18,7 @@ from typing import Any, Callable
 from gi.repository import GLib
 
 log = logging.getLogger(__name__)
+_C_ENV = {**os.environ, "LC_ALL": "C"}
 
 MAX_VOLUME_STANDARD = 100
 MAX_VOLUME_OVERAMP = 150
@@ -33,7 +36,9 @@ def _run_pactl(*args: str, timeout: float = 2.0) -> tuple[bool, str]:
             ["pactl", *args],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
+            env=_C_ENV,
         )
         if res.returncode == 0:
             return True, res.stdout
@@ -138,10 +143,10 @@ def _pick_device_icon(props: dict, active_port: str, description: str, is_input:
         return "audio-headset-symbolic"
     if "headphone" in blob:
         return "audio-headphones-symbolic"
-    if "hdmi" in blob or "displayport" in blob or "dp" in active_port.lower():
-        return "video-display-symbolic"
-    if "bluez" in blob or "bluetooth" in blob:
+    if "bluez" in blob or "bluetooth" in blob or "a2dp" in active_port.lower():
         return "bluetooth-symbolic"
+    if "hdmi" in blob or "displayport" in blob or re.search(r"(^|[^a-z0-9])dp([^a-z0-9]|$)", active_port.lower()):
+        return "video-display-symbolic"
     return "audio-speakers-symbolic"
 
 
@@ -235,7 +240,7 @@ def get_audio_state() -> dict:
         name = str(src.get("name") or "")
         # Skip monitor sources so the mic picker stays clean like GNOME
         if (
-            src.get("monitor_of_sink") is not None
+            src.get("monitor_of_sink") not in (None, "", "n/a")
             or name.endswith(".monitor")
             or props.get("device.class") == "monitor"
         ):
@@ -540,6 +545,7 @@ class AudioMonitor:
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=0.5)
                 except Exception:
                     pass
 
@@ -559,20 +565,27 @@ class AudioMonitor:
             GLib.idle_add(self._on_change)
 
     def _loop(self) -> None:
+        reconnecting = False
         while not self._stop_event.is_set():
+            proc = None
             try:
                 proc = subprocess.Popen(
                     ["pactl", "subscribe"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
+                    errors="replace",
                     bufsize=1,
+                    env=_C_ENV,
                 )
                 with self._lock:
                     if self._stop_event.is_set():
-                        proc.terminate()
                         return
                     self._proc = proc
+
+                if reconnecting:
+                    self._schedule_notify()
+                reconnecting = True
 
                 assert proc.stdout is not None
                 for line in proc.stdout:
@@ -581,13 +594,26 @@ class AudioMonitor:
                     low = line.lower()
                     if any(f" on {ev} " in low or f" on {ev}#" in low for ev in _WATCHED_EVENTS):
                         self._schedule_notify()
-
-                proc.wait()
             except Exception as e:
                 log.debug("pactl subscribe loop error: %s", e)
+            finally:
+                if proc is not None:
+                    try:
+                        if proc.poll() is None:
+                            proc.terminate()
+                        proc.wait(timeout=0.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=0.5)
+                        except Exception:
+                            pass
+                    with self._lock:
+                        if self._proc is proc:
+                            self._proc = None
 
             if not self._stop_event.is_set():
-                time.sleep(2.0)
+                self._stop_event.wait(2.0)
 
 
 def compute_pcm_level(raw_s16le: bytes) -> float:
@@ -653,6 +679,7 @@ class MicLevelMonitor:
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=0.35)
                 except Exception:
                     pass
 
@@ -675,11 +702,16 @@ class MicLevelMonitor:
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                bufsize=0,
+                bufsize=-1,
             )
             with self._lock:
                 if stop_ev.is_set():
                     proc.terminate()
+                    try:
+                        proc.wait(timeout=0.35)
+                    except Exception:
+                        proc.kill()
+                        proc.wait(timeout=0.35)
                     return
                 self._proc = proc
 
@@ -708,3 +740,5 @@ class MicLevelMonitor:
             with self._lock:
                 if self._proc and self._proc.poll() is not None:
                     self._proc = None
+            if not stop_ev.is_set():
+                GLib.idle_add(self._on_level, 0.0)

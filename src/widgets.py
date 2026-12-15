@@ -1,6 +1,7 @@
 """Reusable UI components for arch-gtk."""
-from gi.repository import Gtk, Pango
+from gi.repository import Adw, Gtk, Pango
 
+import pkg_install
 from constants import detect_full_de_settings
 
 
@@ -187,3 +188,71 @@ def append_de_notice_if_needed(container: Gtk.Box, area: str = "These settings")
     lbl.set_hexpand(True)
     banner.append(lbl)
     container.append(banner)
+
+
+def create_companion_section() -> Gtk.Box:
+    """Create a hidden-by-default container for detected hardware software recommendations."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.set_margin_top(16)
+    box.set_visible(False)
+    return box
+
+
+def populate_companion_section(container: Gtk.Box, app, recs: list[dict]) -> None:
+    """Render per-device companion software recommendations and subtle installed ticks."""
+    while child := container.get_first_child():
+        container.remove(child)
+
+    if not recs:
+        container.set_visible(False)
+        return
+
+    uninstalled = [r for r in recs if not r.get("installed")]
+    installed = [r for r in recs if r.get("installed")]
+
+    if uninstalled:
+        container.append(_build_section_header("Recommended for Your Hardware", "system-software-install-symbolic"))
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+
+        for rec in uninstalled:
+            row = Adw.ActionRow()
+            row.set_use_markup(False)
+            row.set_title(rec["device_name"])
+            row.set_subtitle(f"Recommended: {rec['tool_name']} ({rec['reason']})")
+            row.set_icon_name(rec.get("icon", "system-software-install-symbolic"))
+            row.set_title_lines(1)
+            row.set_subtitle_lines(2)
+
+            btn = pkg_install.make_install_button(
+                app,
+                f"Install {rec['tool_name']}",
+                rec["packages"],
+                enable_service=rec.get("enable_service"),
+                suggested=False,
+            )
+            row.add_suffix(btn)
+            listbox.append(row)
+
+        container.append(listbox)
+
+    for rec in installed:
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        line.add_css_class("companion-installed-row")
+        line.set_halign(Gtk.Align.START)
+
+        tick = Gtk.Image.new_from_icon_name("object-select-symbolic")
+        tick.add_css_class("companion-installed-icon")
+        tick.set_valign(Gtk.Align.CENTER)
+        line.append(tick)
+
+        lbl = Gtk.Label(label=f"{rec['tool_name']} is installed for {rec['device_name']}")
+        lbl.add_css_class("companion-installed-lbl")
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl.set_xalign(0.0)
+        line.append(lbl)
+
+        container.append(line)
+
+    container.set_visible(True)

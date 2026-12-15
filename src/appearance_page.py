@@ -256,7 +256,10 @@ class AppearancePageController:
         self._refreshing = True
 
         def worker():
-            state = appearance.get_appearance_state()
+            try:
+                state = appearance.get_appearance_state()
+            except Exception:
+                state = {"settings": dict(appearance.DEFAULT_APPEARANCE)}
             GLib.idle_add(self._apply_state, state)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -370,7 +373,10 @@ class AppearancePageController:
         cfg = dict(self._draft)
 
         def worker():
-            ok, msg = appearance.apply_appearance(cfg)
+            try:
+                ok, msg = appearance.apply_appearance(cfg)
+            except Exception as e:
+                ok, msg = False, str(e)
             GLib.idle_add(self._on_apply_done, cfg, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -385,7 +391,7 @@ class AppearancePageController:
             if scheme == "prefer-light":
                 sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
             elif scheme == "prefer-dark":
-                sm.set_color_scheme(Adw.ColorScheme.PREFER_DARK)
+                sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             else:
                 sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
         self.app._show_toast(msg)
