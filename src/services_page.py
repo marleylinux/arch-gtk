@@ -599,10 +599,14 @@ class ServicesPageController:
 
             threading.Thread(target=worker, daemon=True).start()
 
-        def apply_logs(ok: bool, text: str) -> bool:
-            buf.set_text(text if ok else f"Could not load logs:\n{text}")
+        def scroll_to_bottom() -> bool:
             end_iter = buf.get_end_iter()
             text_view.scroll_to_iter(end_iter, 0.0, False, 0.0, 1.0)
+            return False
+
+        def apply_logs(ok: bool, text: str) -> bool:
+            buf.set_text(text if ok else f"Could not load logs:\n{text}")
+            GLib.idle_add(scroll_to_bottom)
             return False
 
         def copy_logs(_b):

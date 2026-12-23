@@ -1,9 +1,11 @@
 """Default Applications & Startup Applications page for arch-gtk."""
+import os
 import threading
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
 import apps_backend
+from constants import detect_full_de_settings
 from widgets import _build_section_header, append_de_notice_if_needed
 
 
@@ -139,6 +141,26 @@ class AppsPageController:
 
         startup_hdr.append(actions)
         main_box.append(startup_hdr)
+
+        # Standalone Wayland WMs do not execute ~/.config/autostart unless launched via uwsm or dex
+        if (
+            not detect_full_de_settings()
+            and os.environ.get("WAYLAND_DISPLAY")
+            and not os.environ.get("UWSM_FINALIZE_VARNAMES")
+        ):
+            wm_note = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            wm_note.add_css_class("de-info-banner")
+            ic_note = Gtk.Image.new_from_icon_name("dialog-information-symbolic")
+            ic_note.set_valign(Gtk.Align.CENTER)
+            wm_note.append(ic_note)
+            lbl_note = Gtk.Label(
+                label="Standalone Wayland window managers only run ~/.config/autostart entries if your session uses uwsm or a launcher like dex -a."
+            )
+            lbl_note.set_wrap(True)
+            lbl_note.set_xalign(0.0)
+            lbl_note.set_hexpand(True)
+            wm_note.append(lbl_note)
+            main_box.append(wm_note)
 
         self.startup_list = Gtk.ListBox()
         self.startup_list.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -427,8 +449,10 @@ class AppsPageController:
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
 
-        def on_response(_d, response):
-            if response != "add":
+        submitted = {"done": False}
+
+        def submit():
+            if submitted["done"]:
                 return
             name = name_entry.get_text().strip()
             cmd = cmd_entry.get_text().strip()
@@ -436,12 +460,27 @@ class AppsPageController:
             if not name or not cmd:
                 self.app._show_toast("Please enter both a Name and a Command")
                 return
+            submitted["done"] = True
 
             def worker():
                 ok, msg = apps_backend.add_custom_startup_app(name, cmd, desc)
                 GLib.idle_add(self._on_startup_change_done, msg)
 
             threading.Thread(target=worker, daemon=True).start()
+
+        def on_enter(_e):
+            if not submitted["done"]:
+                submit()
+                if submitted["done"]:
+                    dialog.close()
+
+        name_entry.connect("activate", on_enter)
+        cmd_entry.connect("activate", on_enter)
+        desc_entry.connect("activate", on_enter)
+
+        def on_response(_d, response):
+            if response == "add":
+                submit()
 
         dialog.connect("response", on_response)
         dialog.present(self.app.win)

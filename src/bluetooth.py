@@ -292,20 +292,21 @@ class BluetoothMonitor:
         on_confirm_passkey: Callable[[str, int, Callable[[bool], None]], None] | None = None,
         on_request_pin: Callable[[str, Callable[[str | None], None]], None] | None = None,
         on_display_code: Callable[[str, str], None] | None = None,
+        on_cancel: Callable[[], None] | None = None,
         debounce_sec: float = 0.12,
     ):
         self._on_change = on_change
         self._on_confirm_passkey = on_confirm_passkey
         self._on_request_pin = on_request_pin
         self._on_display_code = on_display_code
-        self._debounce_sec = debounce_sec
+        self._on_cancel = on_cancel
+        self._debounce_ms = max(1, int(round(debounce_sec * 1000)))
 
         self._bus: Gio.DBusConnection | None = None
         self._sub_ids: list[int] = []
         self._agent_reg_id: int = 0
         self._agent_registered: bool = False
-        self._debounce_timer: threading.Timer | None = None
-        self._lock = threading.Lock()
+        self._debounce_source_id: int | None = None
         self._stopped = False
 
     def start(self) -> None:
@@ -337,10 +338,9 @@ class BluetoothMonitor:
 
     def stop(self) -> None:
         self._stopped = True
-        with self._lock:
-            if self._debounce_timer:
-                self._debounce_timer.cancel()
-                self._debounce_timer = None
+        if self._debounce_source_id is not None:
+            GLib.source_remove(self._debounce_source_id)
+            self._debounce_source_id = None
 
         if self._bus:
             self._unregister_agent()
@@ -353,19 +353,17 @@ class BluetoothMonitor:
             self._bus = None
 
     def _on_dbus_signal(self, _conn, _sender, _path, _iface, _signal, _params) -> None:
-        with self._lock:
-            if self._stopped:
-                return
-            if self._debounce_timer:
-                self._debounce_timer.cancel()
-            t = threading.Timer(self._debounce_sec, self._fire_notify)
-            t.daemon = True
-            self._debounce_timer = t
-            t.start()
+        if self._stopped:
+            return
+        if self._debounce_source_id is not None:
+            GLib.source_remove(self._debounce_source_id)
+        self._debounce_source_id = GLib.timeout_add(self._debounce_ms, self._fire_notify)
 
-    def _fire_notify(self) -> None:
+    def _fire_notify(self) -> bool:
+        self._debounce_source_id = None
         if not self._stopped:
-            GLib.idle_add(self._on_change)
+            self._on_change()
+        return False
 
     def ensure_agent_registered(self) -> None:
         """Re-register the BlueZ pairing agent if bluetooth.service started late or restarted."""
@@ -440,7 +438,13 @@ class BluetoothMonitor:
             invocation.return_value(None)
             return
 
-        if method in ("Cancel", "RequestAuthorization", "AuthorizeService"):
+        if method == "Cancel":
+            if self._on_cancel:
+                GLib.idle_add(self._on_cancel)
+            invocation.return_value(None)
+            return
+
+        if method in ("RequestAuthorization", "AuthorizeService"):
             invocation.return_value(None)
             return
 

@@ -1,9 +1,12 @@
 """System Appearance backend (GTK/Icon/Cursor themes, fonts, dark mode) for arch-gtk."""
 import configparser
+import io
 import logging
 import os
 import shutil
 import subprocess
+
+from constants import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -30,14 +33,6 @@ def _run_cmd(args: list[str], timeout: float = 4.0) -> tuple[bool, str]:
         return False, (res.stderr or res.stdout).strip()
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
         return False, str(e)
-
-
-def _atomic_write(path: str, content: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w") as f:
-        f.write(content)
-    os.replace(tmp, path)
 
 
 def scan_gtk_themes() -> list[str]:
@@ -147,7 +142,7 @@ def _read_gtk_ini(path: str) -> dict[str, str]:
     return out
 
 
-def _write_gtk_ini(path: str, updates: dict[str, str]) -> None:
+def _write_gtk_ini(path: str, updates: dict[str, str], remove_keys: tuple[str, ...] = ()) -> None:
     target = os.path.realpath(path) if os.path.islink(path) else path
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     cp.optionxform = str
@@ -157,22 +152,13 @@ def _write_gtk_ini(path: str, updates: dict[str, str]) -> None:
         cp.add_section("Settings")
     for k, v in updates.items():
         cp.set("Settings", k, str(v))
+    for k in remove_keys:
+        if cp.has_option("Settings", k):
+            cp.remove_option("Settings", k)
 
-    parent = os.path.dirname(target)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = f"{target}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            cp.write(f, space_around_delimiters=False)
-        os.replace(tmp, target)
-    except Exception:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-        raise
+    buf = io.StringIO()
+    cp.write(buf, space_around_delimiters=False)
+    atomic_write(path, buf.getvalue())
 
 
 def _gget(key: str) -> str:
@@ -283,17 +269,21 @@ def apply_appearance(cfg: dict) -> tuple[bool, str]:
         "gtk-cursor-theme-name": cursor_theme,
         "gtk-cursor-theme-size": str(cursor_size),
         "gtk-font-name": font_name,
-        "gtk-application-prefer-dark-theme": prefer_dark_val,
     }
+    remove_keys: tuple[str, ...] = ()
+    if scheme == "default":
+        remove_keys = ("gtk-application-prefer-dark-theme",)
+    else:
+        ini_updates["gtk-application-prefer-dark-theme"] = prefer_dark_val
     try:
-        _write_gtk_ini(os.path.expanduser("~/.config/gtk-3.0/settings.ini"), ini_updates)
-        _write_gtk_ini(os.path.expanduser("~/.config/gtk-4.0/settings.ini"), ini_updates)
+        _write_gtk_ini(os.path.expanduser("~/.config/gtk-3.0/settings.ini"), ini_updates, remove_keys=remove_keys)
+        _write_gtk_ini(os.path.expanduser("~/.config/gtk-4.0/settings.ini"), ini_updates, remove_keys=remove_keys)
     except OSError as e:
         return False, f"Could not write GTK settings.ini: {e}"
 
     # 3. Standard XCursor fallback (~/.icons/default/index.theme)
     try:
-        _atomic_write(
+        atomic_write(
             os.path.expanduser("~/.icons/default/index.theme"),
             f"[Icon Theme]\nName=Default\nComment=Managed by arch-gtk\nInherits={cursor_theme}\n",
         )

@@ -10,7 +10,7 @@ from typing import Any
 
 from gi.repository import Gdk, Gio, GLib
 
-from constants import detect_full_de_settings
+from constants import atomic_write, detect_full_de_settings, remove_managed_config
 
 log = logging.getLogger(__name__)
 
@@ -180,22 +180,7 @@ def _lua_quote(s: str) -> str:
 
 
 def _write_file_atomic(path: str, content: str) -> None:
-    target = os.path.realpath(path) if os.path.islink(path) else path
-    parent = os.path.dirname(target)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp_path = f"{target}.tmp.{os.getpid()}"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp_path, target)
-    except Exception:
-        if os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-        raise
+    atomic_write(path, content)
 
 
 def _validate_monitors(monitors: list[dict]) -> tuple[bool, str]:
@@ -460,6 +445,13 @@ class HyprlandBackend:
         except Exception as e:
             return False, str(e)
 
+    def remove_saved_file(self) -> tuple[bool, bool, str]:
+        is_lua = self._uses_lua_config_file()
+        path = self._saved_file_path()
+        main_conf = os.path.expanduser("~/.config/hypr/hyprland.lua" if is_lua else "~/.config/hypr/hyprland.conf")
+        tokens = ("monitors.lua",) if is_lua else ("monitors.conf",)
+        return remove_managed_config(path, "arch-gtk", main_conf=main_conf, include_tokens=tokens)
+
 
 # ── Sway Backend (native swaymsg) ──────────────────────────────────────────────
 
@@ -598,6 +590,11 @@ class SwayBackend:
             return True, f"Saved to {path}"
         except Exception as e:
             return False, str(e)
+
+    def remove_saved_file(self) -> tuple[bool, bool, str]:
+        path = os.path.expanduser("~/.config/sway/monitors.conf")
+        main_conf = os.path.expanduser("~/.config/sway/config")
+        return remove_managed_config(path, "arch-gtk", main_conf=main_conf, include_tokens=("monitors.conf",))
 
 
 # ── Niri Backend (native niri msg) ─────────────────────────────────────────────
@@ -797,6 +794,38 @@ class NiriBackend:
             return True, f"Saved to {path}"
         except Exception as e:
             return False, str(e)
+
+    def remove_saved_file(self) -> tuple[bool, bool, str]:
+        path = os.path.expanduser("~/.config/niri/monitors.kdl")
+        main_conf = os.path.expanduser("~/.config/niri/config.kdl")
+        if not os.path.isfile(path):
+            return True, False, ""
+        orig_main = None
+        orig_mon = None
+        try:
+            if os.path.isfile(main_conf):
+                with open(main_conf, "r", errors="replace") as f:
+                    orig_main = f.read()
+            with open(path, "r", errors="replace") as f:
+                orig_mon = f.read()
+        except OSError as e:
+            return False, False, str(e)
+
+        ok, removed, err = remove_managed_config(
+            path, "arch-gtk", main_conf=main_conf, include_tokens=("monitors.kdl",)
+        )
+        if not ok or not removed:
+            return ok, removed, err
+
+        if shutil.which("niri") and os.path.isfile(main_conf):
+            ok_val, err_val = _run_cmd(["niri", "validate"], timeout=4.0)
+            if not ok_val:
+                if orig_main is not None:
+                    _write_file_atomic(main_conf, orig_main)
+                if orig_mon is not None:
+                    _write_file_atomic(path, orig_mon)
+                return False, False, f"Niri validation failed when removing monitors.kdl (reverted): {err_val}"
+        return True, True, ""
 
 
 # ── wlr-randr Backend (River / labwc / Wayfire / generic wlroots) ──────────────

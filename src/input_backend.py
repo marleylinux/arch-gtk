@@ -7,7 +7,7 @@ import shlex
 import shutil
 import subprocess
 
-from constants import detect_full_de_settings
+from constants import atomic_write, detect_full_de_settings, remove_managed_config
 
 log = logging.getLogger(__name__)
 
@@ -71,23 +71,36 @@ def has_touchpad() -> bool:
         return False
 
 
+def _strip_lua_comments(src: str) -> str:
+    """Strip Lua line comments outside quoted strings so device names containing -- stay intact."""
+    out_lines: list[str] = []
+    for line in src.splitlines():
+        in_quote = ""
+        escaped = False
+        cut = len(line)
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_quote:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == in_quote:
+                    in_quote = ""
+            else:
+                if ch in ('"', "'"):
+                    in_quote = ch
+                elif ch == "-" and i + 1 < len(line) and line[i + 1] == "-":
+                    cut = i
+                    break
+            i += 1
+        out_lines.append(line[:cut])
+    return "\n".join(out_lines)
+
+
 def _atomic_write(path: str, content: str) -> None:
-    target = os.path.realpath(path) if os.path.islink(path) else path
-    parent = os.path.dirname(target)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = f"{target}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, target)
-    except Exception:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-        raise
+    atomic_write(path, content)
 
 
 def _clean_layout(raw: str) -> str:
@@ -197,8 +210,17 @@ def _read_hyprland_input() -> dict:
     return cfg
 
 
+def _parse_bool_token(val: str) -> bool | None:
+    low = val.strip().lower()
+    if low in ("true", "1", "yes", "on"):
+        return True
+    if low in ("false", "0", "no", "off"):
+        return False
+    return None
+
+
 def _detect_hypr_device_overrides() -> list[dict]:
-    """Find per-device mouse blocks in input.lua / hyprland.lua / hyprland.conf."""
+    """Find per device mouse blocks in input.lua / hyprland.lua / input.conf / hyprland.conf."""
     overrides: list[dict] = []
     seen: set[str] = set()
 
@@ -209,8 +231,7 @@ def _detect_hypr_device_overrides() -> list[dict]:
         try:
             with open(lua_path, "r", errors="replace") as f:
                 raw_src = f.read()
-            # Strip Lua line comments so commented-out examples are ignored
-            src = "\n".join(ln.split("--", 1)[0] for ln in raw_src.splitlines())
+            src = _strip_lua_comments(raw_src)
             for m in re.finditer(r"hl\.device\s*\(\s*\{(.*?)\}\s*\)", src, re.DOTALL):
                 body = m.group(1)
                 nm = re.search(r'name\s*=\s*["\']([^"\']+)["\']', body)
@@ -220,10 +241,16 @@ def _detect_hypr_device_overrides() -> list[dict]:
                 if not name or name in seen:
                     continue
                 seen.add(name)
-                sm = re.search(r"sensitivity\s*=\s*(-?\d+(?:\.\d+)?)", body)
+                sm = re.search(r"\bsensitivity\s*=\s*(-?\d+(?:\.\d+)?)", body)
+                am = re.search(r'\baccel_profile\s*=\s*["\'](flat|adaptive)["\']', body, re.IGNORECASE)
+                ns = re.search(r"\bnatural_scroll\s*=\s*(true|false|0|1)", body, re.IGNORECASE)
+                lh = re.search(r"\bleft_handed\s*=\s*(true|false|0|1)", body, re.IGNORECASE)
                 overrides.append({
                     "name": name,
                     "sensitivity": float(sm.group(1)) if sm else None,
+                    "accel_profile": am.group(1).lower() if am else None,
+                    "natural_scroll": _parse_bool_token(ns.group(1)) if ns else None,
+                    "left_handed": _parse_bool_token(lh.group(1)) if lh else None,
                 })
         except OSError:
             pass
@@ -235,21 +262,26 @@ def _detect_hypr_device_overrides() -> list[dict]:
         try:
             with open(conf_path, "r", errors="replace") as f:
                 raw_src = f.read()
-            # Strip # comments so default Hyprland `# device { name = epic-mouse-v1 }` examples are ignored
             src = "\n".join(ln.split("#", 1)[0] for ln in raw_src.splitlines())
             for m in re.finditer(r"device\s*\{(.*?)\}", src, re.DOTALL):
                 body = m.group(1)
-                nm = re.search(r"name\s*=\s*([^\n#]+)", body)
+                nm = re.search(r"\bname\s*=\s*([^\n#]+)", body)
                 if not nm:
                     continue
                 name = nm.group(1).strip()
                 if not name or name in seen:
                     continue
                 seen.add(name)
-                sm = re.search(r"sensitivity\s*=\s*(-?\d+(?:\.\d+)?)", body)
+                sm = re.search(r"\bsensitivity\s*=\s*(-?\d+(?:\.\d+)?)", body)
+                am = re.search(r"\baccel_profile\s*=\s*(flat|adaptive)\b", body, re.IGNORECASE)
+                ns = re.search(r"\bnatural_scroll\s*=\s*(true|false|yes|no|0|1)\b", body, re.IGNORECASE)
+                lh = re.search(r"\bleft_handed\s*=\s*(true|false|yes|no|0|1)\b", body, re.IGNORECASE)
                 overrides.append({
                     "name": name,
                     "sensitivity": float(sm.group(1)) if sm else None,
+                    "accel_profile": am.group(1).lower() if am else None,
+                    "natural_scroll": _parse_bool_token(ns.group(1)) if ns else None,
+                    "left_handed": _parse_bool_token(lh.group(1)) if lh else None,
                 })
         except OSError:
             pass
@@ -399,6 +431,22 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
                         )
         except OSError as e:
             return True, f"Applied live, but could not save config: {e}"
+    else:
+        hypr_dir = os.path.expanduser("~/.config/hypr")
+        if _is_hyprland_lua():
+            remove_managed_config(
+                os.path.join(hypr_dir, "input.lua"),
+                "Managed by arch-gtk",
+                main_conf=os.path.join(hypr_dir, "hyprland.lua"),
+                include_tokens=("input.lua",),
+            )
+        else:
+            remove_managed_config(
+                os.path.join(hypr_dir, "input.conf"),
+                "Managed by arch-gtk",
+                main_conf=os.path.join(hypr_dir, "hyprland.conf"),
+                include_tokens=("input.conf",),
+            )
 
     return True, "Applied and saved to Hyprland config" if save else "Applied to Hyprland"
 
@@ -458,6 +506,16 @@ def _parse_sway_inputs(devices: list[dict]) -> dict:
                     if label.lower() == active_lay:
                         matched_code = code
                         break
+                if matched_code is None:
+                    # Match region variants like "English (UK, extended)" before generic language prefix
+                    for code, label in KB_LAYOUTS:
+                        prefix = label.rstrip(")").lower()
+                        if active_lay.startswith(prefix) and (
+                            len(active_lay) == len(prefix)
+                            or active_lay[len(prefix)] in (")", ",", " ")
+                        ):
+                            matched_code = code
+                            break
                 if matched_code is None:
                     for code, label in KB_LAYOUTS:
                         if label.split("(")[0].strip().lower() in active_lay:
@@ -569,6 +627,14 @@ def _apply_sway(cfg: dict, save: bool) -> tuple[bool, str]:
                     )
         except OSError as e:
             return True, f"Applied live, but could not save config: {e}"
+    else:
+        sway_dir = os.path.expanduser("~/.config/sway")
+        remove_managed_config(
+            os.path.join(sway_dir, "input.conf"),
+            "Managed by arch-gtk",
+            main_conf=os.path.join(sway_dir, "config"),
+            include_tokens=("input.conf",),
+        )
 
     return True, "Applied and saved to Sway config" if save else "Applied to Sway session"
 
@@ -1062,6 +1128,8 @@ def _apply_river(cfg: dict, save: bool) -> tuple[bool, str]:
             return True, "Applied live and saved ~/.config/river/input.sh (call it from ~/.config/river/init to restore on boot)"
         except OSError as e:
             return True, f"Applied live, but could not save input.sh: {e}"
+    else:
+        remove_managed_config(os.path.expanduser("~/.config/river/input.sh"), "Managed by arch-gtk")
 
     return True, "Applied to River session"
 

@@ -1,11 +1,14 @@
 """Default Applications (XDG mimeapps) and Startup Applications (~/.config/autostart) backend."""
 import configparser
+import io
 import logging
 import os
 import re
 import shutil
 
 from gi.repository import Gio
+
+from constants import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -204,11 +207,9 @@ def set_startup_app_enabled(entry: dict, enabled: bool) -> tuple[bool, str]:
     cp.set("Desktop Entry", "X-GNOME-Autostart-enabled", "true" if enabled else "false")
 
     try:
-        target = os.path.realpath(user_path) if os.path.islink(user_path) else user_path
-        tmp = f"{target}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            cp.write(f, space_around_delimiters=False)
-        os.replace(tmp, target)
+        buf = io.StringIO()
+        cp.write(buf, space_around_delimiters=False)
+        atomic_write(user_path, buf.getvalue())
         return True, f"{'Enabled' if enabled else 'Disabled'} {entry.get('name', fn)} at startup"
     except OSError as e:
         return False, f"Could not update autostart file: {e}"
@@ -291,10 +292,7 @@ def add_custom_startup_app(name: str, exec_cmd: str, comment: str = "") -> tuple
             "Hidden=false\n"
             "X-GNOME-Autostart-enabled=true\n"
         )
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, path)
+        atomic_write(path, content)
         return True, f"Added '{name}' to startup apps"
     except OSError as e:
         return False, f"Failed to save startup entry: {e}"

@@ -11,6 +11,10 @@ log = logging.getLogger(__name__)
 _UFW_TUPLE_RE = re.compile(
     r"^###\s+tuple\s+###\s+(allow|deny|reject|limit)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(in|out)(?:\s|$)"
 )
+_UFW_NUMBERED_RE = re.compile(
+    r"^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?\s+(.+?)\s*$",
+    re.IGNORECASE,
+)
 _SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
 _PORT_RANGE_RE = re.compile(r"^(\d{1,5})(?::(\d{1,5}))?$")
 
@@ -103,6 +107,68 @@ def parse_ufw_rules_text(text: str, ip_version: str = "IPv4") -> list[dict]:
             "ip_version": ip_version,
         })
     return rules
+
+
+def parse_ufw_status_numbered(text: str) -> list[dict]:
+    """Parse `ufw status numbered` output into the same merged rule dict format."""
+    merged: dict[tuple[str, str, str, str], dict] = {}
+    for line in text.splitlines():
+        m = _UFW_NUMBERED_RE.match(line.strip())
+        if not m:
+            continue
+        rule_num = int(m.group(1))
+        to_raw = m.group(2).strip()
+        action = m.group(3).strip().lower()
+        direction = (m.group(4) or "in").strip().lower()
+        src_raw = m.group(5).strip()
+
+        is_v6 = "(v6)" in to_raw or "(v6)" in src_raw
+        to_clean = re.sub(r"\s*\(v6\)\s*", "", to_raw).strip()
+        # Strip trailing interface qualifier like "on eth0" if present
+        to_tok = to_clean.split()[0] if to_clean else ""
+        if not to_tok:
+            continue
+
+        if "/" in to_tok:
+            port, proto = to_tok.split("/", 1)
+            proto = proto.lower()
+        else:
+            port, proto = to_tok, "any"
+
+        spec = f"{port}/{proto}" if proto != "any" else port
+        src_clean = re.sub(r"\s*\(v6\)\s*", "", src_raw).strip()
+        source = "Anywhere" if src_clean.lower() == "anywhere" else src_clean
+        ip_ver = "IPv6" if is_v6 else "IPv4"
+
+        key = (action, spec, direction, source)
+        if key in merged:
+            merged[key]["rule_nums"].append(rule_num)
+            if merged[key]["ip_version"] != ip_ver:
+                merged[key]["ip_version"] = "IPv4 & IPv6"
+        else:
+            merged[key] = {
+                "action": action,
+                "proto": proto,
+                "port": port,
+                "spec": spec,
+                "direction": direction,
+                "source": source,
+                "ip_version": ip_ver,
+                "rule_nums": [rule_num],
+            }
+    return list(merged.values())
+
+
+def get_ufw_rules_privileged() -> tuple[bool, list[dict], str]:
+    """Query active UFW rules via `pkexec ufw status numbered` when rule files are root only."""
+    if not shutil.which("pkexec"):
+        return False, [], "pkexec (polkit) is required to list root only UFW rules."
+    ok, out = _run_cmd(["pkexec", "ufw", "status", "numbered"], timeout=90.0)
+    if not ok:
+        if "dismissed" in out.lower() or "not authorized" in out.lower():
+            return False, [], "Authentication cancelled"
+        return False, [], out or "Could not query UFW rules"
+    return True, parse_ufw_status_numbered(out), ""
 
 
 def _read_ufw_state() -> dict:
@@ -312,7 +378,13 @@ def _pkexec_run(args: list[str], timeout: float = 90.0) -> tuple[bool, str]:
 
 def set_firewall_enabled(backend: str, enabled: bool) -> tuple[bool, str]:
     if backend == "ufw":
-        return _pkexec_run(["ufw", "--force", "enable" if enabled else "disable"])
+        if enabled:
+            if shutil.which("systemctl"):
+                return _pkexec_run(
+                    ["sh", "-c", "systemctl enable --now ufw.service && ufw --force enable"]
+                )
+            return _pkexec_run(["ufw", "--force", "enable"])
+        return _pkexec_run(["ufw", "--force", "disable"])
     if backend == "firewalld":
         action = "enable" if enabled else "disable"
         return _pkexec_run(["systemctl", action, "--now", "firewalld"])
@@ -361,16 +433,34 @@ def delete_firewall_rule(backend: str, rule: dict) -> tuple[bool, str]:
         return False, "Invalid rule"
 
     if backend == "ufw":
+        # When loaded from `ufw status numbered`, delete by descending rule number so any rule shape works
+        raw_nums = rule.get("rule_nums")
+        if isinstance(raw_nums, list) and raw_nums:
+            nums = sorted({int(n) for n in raw_nums if int(n) > 0}, reverse=True)
+            if len(nums) == 1:
+                return _pkexec_run(["ufw", "--force", "delete", str(nums[0])])
+            if nums:
+                return _pkexec_run(
+                    [
+                        "sh", "-c",
+                        'for n in "$@"; do ufw --force delete "$n" || exit 1; done',
+                        "_",
+                        *[str(n) for n in nums],
+                    ]
+                )
+
         direction = str(rule.get("direction") or "in").strip().lower()
         dir_args = ["out"] if direction == "out" else []
         source = str(rule.get("source") or "Anywhere").strip()
         port = str(rule.get("port") or "").strip()
         proto = str(rule.get("proto") or "any").strip().lower()
-        if source and source != "Anywhere" and port:
-            cmd = ["ufw", "--force", "delete", action, *dir_args, "from", source, "to", "any", "port", port]
-            if proto in ("tcp", "udp"):
-                cmd.extend(["proto", proto])
-            return _pkexec_run(cmd)
+        if source and source != "Anywhere":
+            if port and port.lower() != "anywhere":
+                cmd = ["ufw", "--force", "delete", action, *dir_args, "from", source, "to", "any", "port", port]
+                if proto in ("tcp", "udp"):
+                    cmd.extend(["proto", proto])
+                return _pkexec_run(cmd)
+            return _pkexec_run(["ufw", "--force", "delete", action, *dir_args, "from", source])
         return _pkexec_run(["ufw", "--force", "delete", action, *dir_args, spec])
 
     if backend == "firewalld":

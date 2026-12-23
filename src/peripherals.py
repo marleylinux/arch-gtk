@@ -16,6 +16,18 @@ _LOGI_GAMING_MOUSE_KW = (
     "g302", "g303", "g304", "g305", "g402", "g403", "g500", "g502",
     "g600", "g602", "g603", "g604", "g703", "g900", "g903",
 )
+_LOGI_KEYBOARD_KW = (
+    "keyboard", "g915", "g815", "g715", "g515", "g512", "g413", "g213",
+    "mx keys", "mx mechanical", "k380", "k400", "k780", "k850", "ergo k860",
+)
+_AUDIO_NON_HEADSET_KW = (
+    "quadcast", "solocast", "duocast", "procast",
+    "seiren", "nommo", "leviathan",
+    "arena", "alias",
+    "yeti", "blue snowball", "snowball", "blue micro",
+    "webcam", "camera", "brio", "streamcam", "c920", "c922", "c930", "c270", "c310",
+    "speaker", "soundbar", "microphone", "capture", "mixer", "wave:1", "wave:3", "wave xlr",
+)
 _LOGI_SKIP_KW = (
     "webcam", "camera", "brio", "streamcam", "c920", "c922", "c930", "c270",
     "c310", "driving force", "g29", "g920", "g923", "gamepad", "f310", "f710",
@@ -96,11 +108,10 @@ def _match_usb_device(dev: dict) -> dict | None:
     is_video = _CLS_VIDEO in classes
 
     # 1. Gaming USB headsets -> HeadsetControl (Sound tab)
-    if is_audio and not is_video:
+    if is_audio and not is_video and not any(kw in blob for kw in _AUDIO_NON_HEADSET_KW):
         is_supported_headset = False
         if vid in ("046d", "1b1c", "1038", "1532", "1e7d", "1395"):
-            if not (vid == "046d" and any(kw in blob for kw in _LOGI_SKIP_KW)):
-                is_supported_headset = True
+            is_supported_headset = True
         elif vid in ("0951", "03f0") and ("hyperx" in blob or "cloud" in blob):
             is_supported_headset = True
 
@@ -144,11 +155,12 @@ def _match_usb_device(dev: dict) -> dict | None:
     if not is_hid or is_audio or is_video:
         return None
 
-    # Logitech (046d): gaming mice -> Piper, Unifying/Bolt/MX/office -> Solaar
+    # Logitech (046d): gaming mice -> Piper, Unifying/Bolt/MX/office/keyboards -> Solaar
     if vid == "046d":
         if any(kw in blob for kw in _LOGI_SKIP_KW):
             return None
-        if any(kw in blob for kw in _LOGI_GAMING_MOUSE_KW):
+        is_logi_kb = any(kw in blob for kw in _LOGI_KEYBOARD_KW)
+        if not is_logi_kb and any(kw in blob for kw in _LOGI_GAMING_MOUSE_KW):
             return {
                 "tab": "input",
                 "device_name": _clean_device_name(mfg, prod, "Logitech Gaming Mouse"),
@@ -161,13 +173,13 @@ def _match_usb_device(dev: dict) -> dict | None:
             }
         return {
             "tab": "input",
-            "device_name": _clean_device_name(mfg, prod, "Logitech Device"),
+            "device_name": _clean_device_name(mfg, prod, "Logitech Keyboard" if is_logi_kb else "Logitech Device"),
             "tool_name": "Solaar",
             "binary": "solaar",
             "packages": ["solaar"],
             "enable_service": None,
-            "reason": "Wireless battery, Unifying/Bolt pairing, DPI, and gestures",
-            "icon": "input-mouse-symbolic",
+            "reason": "Wireless battery, Unifying/Bolt pairing, and device settings",
+            "icon": "input-keyboard-symbolic" if is_logi_kb else "input-mouse-symbolic",
         }
 
     # Corsair keyboards & mice (1b1c) -> ckb-next
@@ -298,7 +310,7 @@ def _detect_asus_rog_laptop() -> dict | None:
         "tool_name": "asusctl",
         "binary": "asusctl",
         "packages": ["asusctl"],
-        "enable_service": "asusd",
+        "enable_service": None,
         "reason": "Fan curves, battery charge limits, and ASUS laptop controls",
         "icon": "computer-symbolic",
     }

@@ -31,6 +31,7 @@ class ArchMaintPageController:
         self._orphan_rows: list[Gtk.Widget] = []
         self._pacnew_rows: list[Gtk.Widget] = []
         self._mirror_rows: list[Gtk.Widget] = []
+        self._mirror_action_btns: list[tuple[Gtk.Button, bool]] = []
         self._history_rows: list[Gtk.Widget] = []
 
         self.root = self._build_ui()
@@ -606,6 +607,7 @@ class ArchMaintPageController:
         for r in self._mirror_rows:
             self.row_mirrors.remove(r)
         self._mirror_rows.clear()
+        self._mirror_action_btns.clear()
 
         if mirrors:
             m_word = "mirror" if len(mirrors) == 1 else "mirrors"
@@ -632,6 +634,7 @@ class ArchMaintPageController:
                     btn_top.set_sensitive(not self._editing_mirrors)
                     btn_top.connect("clicked", self._on_move_mirror_top_clicked, m["url"])
                     btns.append(btn_top)
+                    self._mirror_action_btns.append((btn_top, True))
 
                 btn_del = Gtk.Button(icon_name="user-trash-symbolic")
                 btn_del.add_css_class("flat")
@@ -644,6 +647,7 @@ class ArchMaintPageController:
                 )
                 btn_del.connect("clicked", self._on_remove_mirror_clicked, m)
                 btns.append(btn_del)
+                self._mirror_action_btns.append((btn_del, can_remove))
 
                 r.add_suffix(btns)
                 self.row_mirrors.add_row(r)
@@ -886,6 +890,8 @@ class ArchMaintPageController:
         else:
             self.mirror_spinner.stop()
         self.btn_add_mirror.set_sensitive(not busy)
+        for btn, allow_enable in self._mirror_action_btns:
+            btn.set_sensitive(allow_enable and not busy)
 
     def _on_add_mirror_clicked(self, _btn) -> None:
         if self._editing_mirrors:
@@ -1030,7 +1036,7 @@ class ArchMaintPageController:
 
         dialog = Adw.AlertDialog.new(
             f"Remove {len(orphans)} Orphan Package(s)?",
-            "This runs `pacman -Rns` via Polkit to remove all of the unneeded dependencies listed below:",
+            "This runs `pacman -Rns` via Polkit to remove the unneeded packages below along with any recursive dependencies that only they required:",
         )
 
         scrolled = Gtk.ScrolledWindow()

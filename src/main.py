@@ -22,6 +22,7 @@ from constants import (
     OVERVIEW_FIELDS,
     REPO_URL,
     THEME_PALETTES,
+    atomic_write,
     make_default_ui_settings,
 )
 from pages import update_overview_logo
@@ -106,11 +107,7 @@ class ArchGtkApp(Adw.Application):
 
     def _save_ui_settings(self) -> None:
         try:
-            os.makedirs(os.path.dirname(self.ui_config_path), exist_ok=True)
-            tmp_path = f"{self.ui_config_path}.tmp"
-            with open(tmp_path, "w") as f:
-                json.dump(self.ui_settings, f, indent=2)
-            os.replace(tmp_path, self.ui_config_path)
+            atomic_write(self.ui_config_path, json.dumps(self.ui_settings, indent=2))
         except Exception as e:
             log.error("Failed to save UI settings: %s", e)
 
@@ -223,6 +220,7 @@ class ArchGtkApp(Adw.Application):
                 on_confirm_passkey=self.bluetooth_controller.prompt_confirm_passkey,
                 on_request_pin=self.bluetooth_controller.prompt_request_pin,
                 on_display_code=self.bluetooth_controller.show_display_code,
+                on_cancel=self.bluetooth_controller.dismiss_pairing_dialog,
             )
             self.bluetooth_monitor.start()
 
@@ -307,7 +305,7 @@ class ArchGtkApp(Adw.Application):
             self.prev_total = total
 
         # Run an immediate tick so cards populate right away (and in Manual Only mode)
-        self._on_telemetry_tick()
+        self._on_telemetry_tick(force=True)
         self._start_telemetry_loop()
         return False
 
@@ -398,7 +396,11 @@ class ArchGtkApp(Adw.Application):
                 live_badge.set_label("● Manual")
                 live_badge.add_css_class("off")
 
-    def _on_telemetry_tick(self) -> bool:
+    def _on_telemetry_tick(self, force: bool = False) -> bool:
+        if not force and hasattr(self, "view_stack") and self.view_stack:
+            visible = self.view_stack.get_visible_child_name()
+            if visible not in ("dashboard", "overview"):
+                return True
         try:
             clocks = backend.get_live_cpu_clocks()
             avg_clock = sum(clocks) / len(clocks) / 1000.0 if clocks else None
@@ -413,11 +415,10 @@ class ArchGtkApp(Adw.Application):
             self.prev_total = total
 
             temp = backend.get_cpu_temp()
-            used_mem, total_mem, mem_pct = backend.get_memory_info()
+            (used_mem, total_mem, mem_pct), (swap_used, swap_total, swap_pct) = backend.get_memory_and_swap_info()
             used_disk, total_disk, disk_pct = backend.get_disk_info()
             bat_pct, bat_status = backend.get_battery_info()
             uptime_str = backend.get_uptime_str()
-            swap_used, swap_total, swap_pct = backend.get_swap_info()
             net_iface, net_rx, net_tx = backend.get_network_io()
             load_avg = backend.get_load_average()
             proc_count = backend.get_process_count()

@@ -409,6 +409,9 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         settings_match = (not tokens) or all(t in settings_kw for t in tokens)
         if settings_match and tokens:
             any_visible = True
+            btn_settings.add_css_class("search-match")
+        else:
+            btn_settings.remove_css_class("search-match")
 
         empty_search.set_visible(bool(tokens) and not any_visible)
 
@@ -548,7 +551,10 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         if old == "audio" and name != "audio" and getattr(app, "audio_controller", None):
             app.audio_controller.on_tab_left()
 
-        if name == "audio" and getattr(app, "audio_controller", None):
+        if name in ("dashboard", "overview") and old not in (None, name):
+            if getattr(app, "prev_total", 0.0) > 0.0:
+                app._on_telemetry_tick(force=True)
+        elif name == "audio" and getattr(app, "audio_controller", None):
             app.audio_controller.on_tab_entered()
         elif name == "wifi" and getattr(app, "wifi_controller", None):
             app.wifi_controller.refresh_async(rescan=False)

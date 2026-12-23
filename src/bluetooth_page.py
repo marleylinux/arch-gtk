@@ -20,6 +20,7 @@ class BluetoothPageController:
         self._is_visible_tab = False
         self._busy_paths: set[str] = set()
         self._show_unnamed = False
+        self._active_pairing_dialog: Adw.AlertDialog | None = None
 
         self.root = self._build_ui()
 
@@ -645,10 +646,24 @@ class BluetoothPageController:
 
     # ── BlueZ Agent Pairing Dialogs (called on GTK main thread) ────────────────
 
+    def dismiss_pairing_dialog(self) -> bool:
+        dlg = self._active_pairing_dialog
+        self._active_pairing_dialog = None
+        if dlg is not None:
+            try:
+                dlg.force_close()
+            except Exception:
+                try:
+                    dlg.close()
+                except Exception:
+                    pass
+        return False
+
     def prompt_confirm_passkey(self, dev_name: str, passkey: int, callback) -> bool:
         if not self.app.win:
             callback(False)
             return False
+        self.dismiss_pairing_dialog()
         code = f"{passkey:06d}"
         pretty = f"{code[:3]} {code[3:]}"
         dialog = Adw.AlertDialog.new(
@@ -662,9 +677,12 @@ class BluetoothPageController:
         dialog.set_response_appearance("confirm", Adw.ResponseAppearance.SUGGESTED)
 
         def on_response(_d, response):
+            if self._active_pairing_dialog is dialog:
+                self._active_pairing_dialog = None
             callback(response == "confirm")
 
         dialog.connect("response", on_response)
+        self._active_pairing_dialog = dialog
         dialog.present(self.app.win)
         return False
 
@@ -672,6 +690,7 @@ class BluetoothPageController:
         if not self.app.win:
             callback(None)
             return False
+        self.dismiss_pairing_dialog()
         dialog = Adw.AlertDialog.new(
             f"PIN Required for {dev_name}",
             "Enter the PIN or passkey for this Bluetooth device.",
@@ -687,9 +706,12 @@ class BluetoothPageController:
         dialog.set_response_appearance("pair", Adw.ResponseAppearance.SUGGESTED)
 
         def on_response(_d, response):
+            if self._active_pairing_dialog is dialog:
+                self._active_pairing_dialog = None
             callback(entry.get_text().strip() if response == "pair" else None)
 
         dialog.connect("response", on_response)
+        self._active_pairing_dialog = dialog
         dialog.present(self.app.win)
         return False
 

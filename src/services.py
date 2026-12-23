@@ -88,6 +88,9 @@ def _parse_services_json(units_raw: list[dict], unit_files_raw: list[dict]) -> l
         load = str(item.get("load") or "loaded").strip().lower()
         desc = str(item.get("description") or "").strip()
 
+        if load == "not-found" and unit not in by_name:
+            continue
+
         if unit in by_name:
             entry = by_name[unit]
             entry["description"] = desc or entry["description"]

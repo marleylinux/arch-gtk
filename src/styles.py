@@ -810,6 +810,17 @@ progressbar.mic-level-bar progress {
     opacity: 1.0;
 }
 
+.sidebar-pinned-btn.search-match {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-bg-color) 42%, transparent);
+    color: var(--accent-bg-color);
+}
+
+.sidebar-pinned-btn.search-match .sidebar-row-icon {
+    color: var(--accent-bg-color);
+    opacity: 1.0;
+}
+
 .sidebar-count-pill {
     border-radius: 10px;
     padding: 1px 7px;

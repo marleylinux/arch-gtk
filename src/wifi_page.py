@@ -996,14 +996,31 @@ class WifiPageController:
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("connect", Adw.ResponseAppearance.SUGGESTED)
 
+        submitted = {"done": False}
+
+        def submit():
+            if submitted["done"]:
+                return
+            ssid = ssid_entry.get_text().strip()
+            pw = pw_entry.get_text() or None
+            if not ssid:
+                self.app._show_toast("Please enter a network name")
+                return
+            submitted["done"] = True
+            self._connect_async(ssid, password=pw, hidden=True)
+
+        def on_enter(_e):
+            if not submitted["done"]:
+                submit()
+                if submitted["done"]:
+                    dialog.close()
+
+        ssid_entry.connect("activate", on_enter)
+        pw_entry.connect("activate", on_enter)
+
         def on_response(_d, response):
             if response == "connect":
-                ssid = ssid_entry.get_text().strip()
-                pw = pw_entry.get_text() or None
-                if not ssid:
-                    self.app._show_toast("Please enter a network name")
-                    return
-                self._connect_async(ssid, password=pw, hidden=True)
+                submit()
 
         dialog.connect("response", on_response)
         dialog.present(self.app.win)
@@ -1031,18 +1048,35 @@ class WifiPageController:
                 device=device,
             )
             state = wifi.get_wifi_state(rescan=False)
-            GLib.idle_add(self._on_connect_done, ssid, ok, err, state)
+            used_saved = bool((saved_uuid or saved_name) and password is None and not hidden)
+            GLib.idle_add(self._on_connect_done, ssid, ok, err, state, used_saved)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_connect_done(self, ssid: str, ok: bool, err: str, state: dict) -> bool:
+    def _on_connect_done(
+        self, ssid: str, ok: bool, err: str, state: dict, used_saved: bool = False
+    ) -> bool:
         self._busy_ssids.discard(ssid)
         if ok:
             self.app._show_toast(f"Connected to {ssid}")
-        else:
-            short_err = err.splitlines()[-1] if err else "Authentication or connection failed"
-            self.app._show_toast(f"Could not connect: {short_err}")
+            self._apply_state(state)
+            return False
+
         self._apply_state(state)
+        low_err = (err or "").lower()
+        auth_failed = any(
+            tok in low_err
+            for tok in ("secrets", "password", "authentication", "psk", "802-11-wireless-security", "no secrets")
+        )
+        if used_saved and auth_failed:
+            net = next((n for n in state.get("networks", []) if n.get("ssid") == ssid), None)
+            if net and net.get("secured"):
+                self.app._show_toast(f"Password rejected for {ssid}. Enter a new password.")
+                self._prompt_password(net)
+                return False
+
+        short_err = err.splitlines()[-1] if err else "Authentication or connection failed"
+        self.app._show_toast(f"Could not connect: {short_err}")
         return False
 
     def _on_autoconnect_toggled(self, prof: dict, enabled: bool) -> None:
@@ -1160,14 +1194,30 @@ class WifiPageController:
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
 
+        submitted = {"done": False}
+
+        def submit():
+            if submitted["done"]:
+                return
+            raw = entry.get_text().strip()
+            ok_v, err_or_clean = wifi.validate_dns_servers(raw)
+            if not ok_v:
+                self.app._show_toast(err_or_clean)
+                return
+            submitted["done"] = True
+            self._apply_dns_async(uuid, err_or_clean, "custom" if err_or_clean else "auto")
+
+        def on_enter(_e):
+            if not submitted["done"]:
+                submit()
+                if submitted["done"]:
+                    dialog.close()
+
+        entry.connect("activate", on_enter)
+
         def on_response(_d, response):
             if response == "apply":
-                raw = entry.get_text().strip()
-                ok_v, err_or_clean = wifi.validate_dns_servers(raw)
-                if not ok_v:
-                    self.app._show_toast(err_or_clean)
-                    return
-                self._apply_dns_async(uuid, err_or_clean, "custom" if err_or_clean else "auto")
+                submit()
 
         dialog.connect("response", on_response)
         dialog.present(self.app.win)

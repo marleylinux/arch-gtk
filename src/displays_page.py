@@ -519,12 +519,53 @@ class DisplaysPageController:
         off_x = (stage_w - total_px_w) / 2.0
         off_y = (stage_h - total_px_h) / 2.0
 
+        placed: list[list] = []
         for idx, (mon, rx, ry, rw, rh) in enumerate(rects):
             bw = max(92, int(round(rw * scale)))
             bh = max(64, int(round(rh * scale)))
             px = int(round(off_x + (rx - min_x) * scale))
             py = int(round(off_y + (ry - min_y) * scale))
+            placed.append([idx, mon, px, py, bw, bh])
 
+        # Prevent minimum tile size clamping from overlapping adjacent monitor tiles
+        gap = 8
+        for i in range(len(placed)):
+            for j in range(i + 1, len(placed)):
+                a = placed[i]
+                b = placed[j]
+                ax1, ay1, ax2, ay2 = a[2], a[3], a[2] + a[4], a[3] + a[5]
+                bx1, by1, bx2, by2 = b[2], b[3], b[2] + b[4], b[3] + b[5]
+                ox = min(ax2, bx2) - max(ax1, bx1)
+                oy = min(ay2, by2) - max(ay1, by1)
+                if ox > -gap and oy > -gap:
+                    if ox <= oy:
+                        shift = ox + gap
+                        if a[2] <= b[2]:
+                            b[2] += shift
+                        else:
+                            a[2] += shift
+                    else:
+                        shift = oy + gap
+                        if a[3] <= b[3]:
+                            b[3] += shift
+                        else:
+                            a[3] += shift
+
+        if placed:
+            p_min_x = min(p[2] for p in placed)
+            p_min_y = min(p[3] for p in placed)
+            p_max_x = max(p[2] + p[4] for p in placed)
+            p_max_y = max(p[3] + p[5] for p in placed)
+            req_w = max(stage_w, (p_max_x - p_min_x) + pad * 2)
+            req_h = max(stage_h, (p_max_y - p_min_y) + pad * 2)
+            self.stage.set_size_request(req_w, req_h)
+            dx = int(round((req_w - (p_max_x - p_min_x)) / 2.0)) - p_min_x
+            dy = int(round((req_h - (p_max_y - p_min_y)) / 2.0)) - p_min_y
+            for p in placed:
+                p[2] += dx
+                p[3] += dy
+
+        for idx, mon, px, py, bw, bh in placed:
             btn = Gtk.Button()
             btn.add_css_class("display-tile")
             if mon["name"] == self._selected_name:
@@ -818,18 +859,22 @@ class DisplaysPageController:
         if pos_key == "right":
             mon["x"] = anchor["x"] + aw
             mon["y"] = anchor["y"]
+            self._resolve_position_collisions(mon, pos_key)
             self._normalize_origins()
         elif pos_key == "left":
             mon["x"] = anchor["x"] - mw
             mon["y"] = anchor["y"]
+            self._resolve_position_collisions(mon, pos_key)
             self._normalize_origins()
         elif pos_key == "above":
             mon["x"] = anchor["x"]
             mon["y"] = anchor["y"] - mh
+            self._resolve_position_collisions(mon, pos_key)
             self._normalize_origins()
         elif pos_key == "below":
             mon["x"] = anchor["x"]
             mon["y"] = anchor["y"] + ah
+            self._resolve_position_collisions(mon, pos_key)
             self._normalize_origins()
         elif pos_key == "mirror":
             # Prevent circular mirroring if anchor was previously mirroring mon
@@ -840,6 +885,33 @@ class DisplaysPageController:
             mon["mirror_of"] = anchor["name"]
 
         self._mark_dirty()
+
+    def _resolve_position_collisions(self, mon: dict, direction: str) -> None:
+        """Push a repositioned monitor past any existing monitors so 3+ monitor setups do not overlap."""
+        mw, mh = displays.logical_size(mon)
+        peers = [
+            m for m in self._draft_monitors
+            if m["name"] != mon["name"] and m.get("enabled", True) and not m.get("mirror_of")
+        ]
+        for _ in range(len(peers) + 1):
+            collided = False
+            for o in peers:
+                ow, oh = displays.logical_size(o)
+                ox1, oy1, ox2, oy2 = o["x"], o["y"], o["x"] + ow, o["y"] + oh
+                mx1, my1, mx2, my2 = mon["x"], mon["y"], mon["x"] + mw, mon["y"] + mh
+                if mx1 < ox2 and mx2 > ox1 and my1 < oy2 and my2 > oy1:
+                    collided = True
+                    if direction == "right":
+                        mon["x"] = ox2
+                    elif direction == "left":
+                        mon["x"] = ox1 - mw
+                    elif direction == "below":
+                        mon["y"] = oy2
+                    elif direction == "above":
+                        mon["y"] = oy1 - mh
+                    break
+            if not collided:
+                break
 
     def _normalize_origins(self) -> None:
         enabled = [m for m in self._draft_monitors if m.get("enabled", True)]
@@ -883,6 +955,47 @@ class DisplaysPageController:
 
         previous = displays.clone_monitors(self._original_monitors)
         proposed = displays.clone_monitors(self._draft_monitors)
+
+        # If only the Save Across Reboots switch changed, skip live modeset and revert dialog
+        if proposed == previous:
+            should_save = bool(
+                getattr(self.backend, "can_save_file", False) and self.row_save.get_active()
+            )
+            has_saved = bool(hasattr(self.backend, "has_saved_file") and self.backend.has_saved_file())
+            if should_save and hasattr(self.backend, "save_config_file"):
+                self._applying = True
+                self._update_action_buttons()
+
+                def save_worker():
+                    try:
+                        ok_s, msg_s = self.backend.save_config_file(proposed, link_main=True)
+                    except Exception as e:
+                        ok_s, msg_s = False, str(e)
+                    GLib.idle_add(self._on_save_only_finished, ok_s, msg_s)
+
+                threading.Thread(target=save_worker, daemon=True).start()
+                return
+
+            if not should_save and has_saved and hasattr(self.backend, "remove_saved_file"):
+                self._applying = True
+                self._update_action_buttons()
+
+                def remove_worker():
+                    try:
+                        ok_r, removed, err_r = self.backend.remove_saved_file()
+                        msg_r = "Removed saved display config" if (ok_r and removed) else (err_r or "No managed display config to remove")
+                    except Exception as e:
+                        ok_r, msg_r = False, str(e)
+                    GLib.idle_add(self._on_save_only_finished, ok_r, msg_r)
+
+                threading.Thread(target=remove_worker, daemon=True).start()
+                return
+
+            self._dirty = False
+            self._update_action_buttons()
+            self.app._show_toast("No display changes to apply")
+            return
+
         self._applying = True
         self._update_action_buttons()
 
@@ -894,6 +1007,14 @@ class DisplaysPageController:
             GLib.idle_add(self._on_apply_finished, ok, err, previous, proposed)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_save_only_finished(self, ok: bool, msg: str) -> bool:
+        self._applying = False
+        if ok:
+            self._dirty = False
+        self._update_action_buttons()
+        self.app._show_toast(msg if ok else f"Save failed: {msg}")
+        return False
 
     def _on_apply_finished(self, ok: bool, err: str, previous: list[dict], proposed: list[dict]) -> bool:
         self._applying = False
@@ -962,6 +1083,12 @@ class DisplaysPageController:
                     if should_save and hasattr(self.backend, "save_config_file"):
                         ok_s, msg_s = self.backend.save_config_file(proposed, link_main=True)
                         save_msg = msg_s if ok_s else f"Applied live, but save failed: {msg_s}"
+                    elif not should_save and hasattr(self.backend, "remove_saved_file"):
+                        ok_r, removed, err_r = self.backend.remove_saved_file()
+                        if ok_r and removed:
+                            save_msg = "Applied live and removed old saved display config"
+                        elif not ok_r and err_r:
+                            save_msg = f"Applied live, but could not remove saved config: {err_r}"
                 except Exception as e:
                     save_msg = f"Applied live, but save failed: {e}"
                 GLib.idle_add(self._after_keep, save_msg)

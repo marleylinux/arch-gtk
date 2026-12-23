@@ -186,6 +186,14 @@ class WallpaperPageController:
         self.row_save.set_visible(False)
         grp_opts.add(self.row_save)
 
+        self.row_daemon_hint = Adw.ActionRow()
+        self.row_daemon_hint.set_use_markup(False)
+        self.row_daemon_hint.set_title("Automatic Restore")
+        self.row_daemon_hint.set_subtitle("")
+        self.row_daemon_hint.set_icon_name("dialog-information-symbolic")
+        self.row_daemon_hint.set_visible(False)
+        grp_opts.add(self.row_daemon_hint)
+
         main_box.append(grp_opts)
 
         # ── Gallery Section ────────────────────────────────────────────────────
@@ -315,6 +323,15 @@ class WallpaperPageController:
             if not self._save_switch_initialized:
                 self.row_save.set_active(bool(backend.get("save_managed")))
                 self._save_switch_initialized = True
+
+        bid = backend.get("id", "")
+        if bid in ("awww", "swww"):
+            self.row_daemon_hint.set_subtitle(
+                f"{bid}-daemon caches your last wallpaper automatically (make sure {bid}-daemon starts with your WM)."
+            )
+            self.row_daemon_hint.set_visible(True)
+        else:
+            self.row_daemon_hint.set_visible(False)
 
         home = os.path.expanduser("~")
         short_dir = "~" + used_dir[len(home):] if (used_dir == home or used_dir.startswith(home + os.sep)) else used_dir

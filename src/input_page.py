@@ -24,6 +24,7 @@ class InputPageController:
         self._layout_labels: list[str] = []
         self._target_devices: list[str] = [""]
         self._target_labels: list[str] = []
+        self._target_initialized = False
 
         self.root = self._build_ui()
 
@@ -373,6 +374,7 @@ class InputPageController:
         if overrides:
             devs = [""] + [o["name"] for o in overrides]
             labels = ["All Mice (Global)"] + [f"{o['name']} (Config Override)" for o in overrides]
+            prev_target = self._draft.get("target_device", "") if self._target_initialized else None
             self._updating = True
             try:
                 if labels != self._target_labels:
@@ -381,17 +383,23 @@ class InputPageController:
                     self.row_mouse_target.set_model(Gtk.StringList.new(labels))
                 else:
                     self._target_devices = list(devs)
-                # Pre-select the user's overridden mouse so sensitivity changes take effect immediately
-                first_ov = overrides[0]
-                self._draft["target_device"] = first_ov["name"]
-                if first_ov.get("sensitivity") is not None:
-                    self._draft["sensitivity"] = float(first_ov["sensitivity"])
-                self.row_mouse_target.set_selected(1)
+
+                if prev_target is not None and prev_target in devs:
+                    chosen_idx = devs.index(prev_target)
+                else:
+                    # On initial load, pre select the first overridden mouse so speed changes apply immediately
+                    chosen_idx = 1
+                self._target_initialized = True
+                chosen_dev = devs[chosen_idx]
+                self._draft["target_device"] = chosen_dev
+                self._apply_override_to_draft(chosen_dev)
+                self.row_mouse_target.set_selected(chosen_idx)
             finally:
                 self._updating = False
             self.row_mouse_target.set_visible(True)
         else:
             self._draft["target_device"] = ""
+            self._target_initialized = False
             self.row_mouse_target.set_visible(False)
 
         can_save = bool(state.get("can_save"))
@@ -453,6 +461,20 @@ class InputPageController:
 
     # ── Control Handlers ───────────────────────────────────────────────────────
 
+    def _apply_override_to_draft(self, dev: str) -> None:
+        """Load per device mouse fields into the draft, falling back to global settings."""
+        global_cfg = self._state.get("settings") or input_backend.DEFAULT_INPUT
+        ov = (
+            next((o for o in (self._state.get("device_overrides") or []) if o["name"] == dev), None)
+            if dev
+            else None
+        )
+        for key in ("sensitivity", "accel_profile", "natural_scroll", "left_handed"):
+            if ov is not None and ov.get(key) is not None:
+                self._draft[key] = ov[key]
+            else:
+                self._draft[key] = global_cfg.get(key, input_backend.DEFAULT_INPUT[key])
+
     def _on_mouse_target_changed(self, combo: Adw.ComboRow, _spec) -> None:
         if self._updating:
             return
@@ -460,14 +482,8 @@ class InputPageController:
         if 0 <= idx < len(self._target_devices):
             dev = self._target_devices[idx]
             self._draft["target_device"] = dev
-            if dev:
-                ov = next((o for o in (self._state.get("device_overrides") or []) if o["name"] == dev), None)
-                if ov and ov.get("sensitivity") is not None:
-                    self._draft["sensitivity"] = float(ov["sensitivity"])
-                    self._sync_controls_from_draft()
-            else:
-                self._draft["sensitivity"] = float((self._state.get("settings") or {}).get("sensitivity", 0.0))
-                self._sync_controls_from_draft()
+            self._apply_override_to_draft(dev)
+            self._sync_controls_from_draft()
 
     def _on_sens_changed(self, scale: Gtk.Scale) -> None:
         val = round(scale.get_value(), 2)
@@ -542,6 +558,9 @@ class InputPageController:
                 for ov in (self._state.get("device_overrides") or []):
                     if ov.get("name") == target:
                         ov["sensitivity"] = float(applied_cfg.get("sensitivity", 0.0))
+                        ov["accel_profile"] = applied_cfg.get("accel_profile", "adaptive")
+                        ov["natural_scroll"] = bool(applied_cfg.get("natural_scroll", False))
+                        ov["left_handed"] = bool(applied_cfg.get("left_handed", False))
             if isinstance(self._state.get("settings"), dict):
                 self._state["settings"].update(applied_cfg)
         self.app._show_toast(msg if ok else f"Failed to apply: {msg}")

@@ -514,11 +514,11 @@ class AudioMonitor:
 
     def __init__(self, on_change: Callable[[], None], debounce_sec: float = 0.12):
         self._on_change = on_change
-        self._debounce_sec = debounce_sec
+        self._debounce_ms = max(1, int(round(debounce_sec * 1000)))
         self._stop_event = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
-        self._debounce_timer: threading.Timer | None = None
+        self._debounce_source_id: int | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -530,14 +530,21 @@ class AudioMonitor:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="audio-monitor")
         self._thread.start()
 
+    def _cancel_debounce(self) -> bool:
+        if self._debounce_source_id is not None:
+            GLib.source_remove(self._debounce_source_id)
+            self._debounce_source_id = None
+        return False
+
     def stop(self) -> None:
         self._stop_event.set()
         with self._lock:
-            if self._debounce_timer:
-                self._debounce_timer.cancel()
-                self._debounce_timer = None
             proc = self._proc
             self._proc = None
+        if GLib.MainContext.default().is_owner():
+            self._cancel_debounce()
+        else:
+            GLib.idle_add(self._cancel_debounce)
         if proc:
             try:
                 proc.terminate()
@@ -550,19 +557,22 @@ class AudioMonitor:
                     pass
 
     def _schedule_notify(self) -> None:
-        with self._lock:
-            if self._stop_event.is_set():
-                return
-            if self._debounce_timer:
-                self._debounce_timer.cancel()
-            t = threading.Timer(self._debounce_sec, self._fire_notify)
-            t.daemon = True
-            self._debounce_timer = t
-            t.start()
-
-    def _fire_notify(self) -> None:
         if not self._stop_event.is_set():
-            GLib.idle_add(self._on_change)
+            GLib.idle_add(self._arm_debounce)
+
+    def _arm_debounce(self) -> bool:
+        if self._stop_event.is_set():
+            return False
+        if self._debounce_source_id is not None:
+            GLib.source_remove(self._debounce_source_id)
+        self._debounce_source_id = GLib.timeout_add(self._debounce_ms, self._fire_notify)
+        return False
+
+    def _fire_notify(self) -> bool:
+        self._debounce_source_id = None
+        if not self._stop_event.is_set():
+            self._on_change()
+        return False
 
     def _loop(self) -> None:
         reconnecting = False

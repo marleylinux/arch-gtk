@@ -475,27 +475,45 @@ def get_gpus() -> list[str]:
     return [x for x in gpus if not (x in seen or seen.add(x))]
 
 
-def get_memory_info() -> tuple[float, float, float]:
-    total = 0.0
-    available = 0.0
+def get_memory_and_swap_info() -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Read RAM and swap usage in a single pass over /proc/meminfo."""
+    mem_total = 0.0
+    mem_avail = 0.0
+    swap_total = 0.0
+    swap_free = 0.0
     if os.path.exists("/proc/meminfo"):
         try:
             with open("/proc/meminfo", "r") as f:
                 for line in f:
                     if line.startswith("MemTotal:"):
-                        total = float(line.split()[1]) * 1024
+                        mem_total = float(line.split()[1]) * 1024
                     elif line.startswith("MemAvailable:"):
-                        available = float(line.split()[1]) * 1024
+                        mem_avail = float(line.split()[1]) * 1024
+                    elif line.startswith("SwapTotal:"):
+                        swap_total = float(line.split()[1]) * 1024
+                    elif line.startswith("SwapFree:"):
+                        swap_free = float(line.split()[1]) * 1024
         except Exception:
             pass
 
-    if total <= 0.0:
-        return 0.0, 0.0, 0.0
-
-    used = max(0.0, total - available)
-    percent = (used / total) * 100.0
     gib = 1024 ** 3
-    return used / gib, total / gib, percent
+    if mem_total > 0.0:
+        mem_used = max(0.0, mem_total - mem_avail)
+        mem_info = (mem_used / gib, mem_total / gib, (mem_used / mem_total) * 100.0)
+    else:
+        mem_info = (0.0, 0.0, 0.0)
+
+    if swap_total > 0.0:
+        swap_used = max(0.0, swap_total - swap_free)
+        swap_info = (swap_used / gib, swap_total / gib, (swap_used / swap_total) * 100.0)
+    else:
+        swap_info = (0.0, 0.0, 0.0)
+
+    return mem_info, swap_info
+
+
+def get_memory_info() -> tuple[float, float, float]:
+    return get_memory_and_swap_info()[0]
 
 
 def get_disk_info() -> tuple[float, float, float]:
@@ -658,24 +676,7 @@ def get_live_cpu_clocks() -> list[float]:
 
 
 def get_swap_info() -> tuple[float, float, float]:
-    total = 0.0
-    free = 0.0
-    if os.path.exists("/proc/meminfo"):
-        try:
-            with open("/proc/meminfo", "r") as f:
-                for line in f:
-                    if line.startswith("SwapTotal:"):
-                        total = float(line.split()[1]) * 1024
-                    elif line.startswith("SwapFree:"):
-                        free = float(line.split()[1]) * 1024
-        except Exception:
-            pass
-    if total <= 0.0:
-        return 0.0, 0.0, 0.0
-    used = max(0.0, total - free)
-    percent = (used / total) * 100.0
-    gib = 1024 ** 3
-    return used / gib, total / gib, percent
+    return get_memory_and_swap_info()[1]
 
 
 def get_cpu_governor_driver() -> tuple[str, str]:

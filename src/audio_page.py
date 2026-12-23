@@ -65,6 +65,7 @@ class AudioPageController:
         self._refreshing = False
         self._pending_refresh = False
         self._is_visible_tab = False
+        self._mic_test_active = False
         self._mic_meter = audio.MicLevelMonitor(self._on_mic_level)
 
         # Track user slider interaction timestamps so pactl subscribe echoes don't fight dragging
@@ -358,28 +359,40 @@ class AudioPageController:
 
         mic_bar = None
         mic_state_lbl = None
+        mic_test_btn = None
         if is_input:
-            meter_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            meter_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             meter_box.set_margin_top(2)
 
             meter_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            meter_top.set_valign(Gtk.Align.CENTER)
             meter_lbl = Gtk.Label(label="Input Level")
             meter_lbl.add_css_class("audio-device-subtitle")
             meter_lbl.set_halign(Gtk.Align.START)
             meter_lbl.set_hexpand(True)
             meter_top.append(meter_lbl)
 
-            mic_state_lbl = Gtk.Label(label="Speak to test mic")
+            mic_state_lbl = Gtk.Label(label="Off")
             mic_state_lbl.add_css_class("audio-device-subtitle")
             mic_state_lbl.set_halign(Gtk.Align.END)
             meter_top.append(mic_state_lbl)
+
+            mic_test_btn = Gtk.ToggleButton(label="Test Mic")
+            mic_test_btn.add_css_class("filter-pill")
+            mic_test_btn.set_valign(Gtk.Align.CENTER)
+            mic_test_btn.set_tooltip_text(
+                "Start live visual mic level meter (opt in so Bluetooth headsets stay in high quality audio mode)"
+            )
+            mic_test_btn.connect("toggled", self._on_mic_test_toggled)
+            meter_top.append(mic_test_btn)
+
             meter_box.append(meter_top)
 
             mic_bar = Gtk.ProgressBar()
             mic_bar.add_css_class("usage-bar")
             mic_bar.add_css_class("mic-level-bar")
             mic_bar.set_fraction(0.0)
-            mic_bar.set_tooltip_text("Live microphone input level (visual only — no audio playback)")
+            mic_bar.set_tooltip_text("Live microphone input level (visual only, no audio playback)")
             meter_box.append(mic_bar)
             card.append(meter_box)
 
@@ -393,6 +406,7 @@ class AudioPageController:
             "adj": adj,
             "mic_bar": mic_bar,
             "mic_state_lbl": mic_state_lbl,
+            "mic_test_btn": mic_test_btn,
         }
 
     # ── Async State Refresh ────────────────────────────────────────────────────
@@ -1028,17 +1042,49 @@ class AudioPageController:
 
     def on_tab_left(self) -> None:
         self._is_visible_tab = False
+        self._mic_test_active = False
+        btn = self.in_card.get("mic_test_btn")
+        if btn is not None and btn.get_active():
+            prev = self._updating
+            self._updating = True
+            try:
+                btn.set_active(False)
+            finally:
+                self._updating = prev
         self._mic_meter.stop()
-        self._set_mic_bar(0.0, "Speak to test mic")
+        self._set_mic_bar(0.0, "Off")
+
+    def _on_mic_test_toggled(self, btn: Gtk.ToggleButton) -> None:
+        if self._updating:
+            return
+        self._mic_test_active = btn.get_active()
+        self._sync_mic_meter(self._active_source())
 
     def _sync_mic_meter(self, active_src: dict | None) -> None:
+        btn = self.in_card.get("mic_test_btn")
+        if btn is not None:
+            can_test = bool(active_src and not active_src.get("mute"))
+            btn.set_sensitive(can_test)
+            if not can_test and btn.get_active():
+                prev = self._updating
+                self._updating = True
+                try:
+                    btn.set_active(False)
+                finally:
+                    self._updating = prev
+                self._mic_test_active = False
+
         if not self._is_visible_tab or not active_src:
             self._mic_meter.stop()
-            self._set_mic_bar(0.0, "No microphone" if not active_src else "Speak to test mic")
+            self._set_mic_bar(0.0, "No microphone" if not active_src else "Off")
             return
         if active_src.get("mute"):
             self._mic_meter.stop()
             self._set_mic_bar(0.0, "Muted")
+            return
+        if not self._mic_test_active:
+            self._mic_meter.stop()
+            self._set_mic_bar(0.0, "Off")
             return
         self._set_mic_bar(self.in_card["mic_bar"].get_fraction(), "Listening")
         self._mic_meter.start(active_src["name"])
@@ -1056,7 +1102,7 @@ class AudioPageController:
             lbl.set_text(status_text)
 
     def _on_mic_level(self, level: float) -> bool:
-        if not self._is_visible_tab:
+        if not self._is_visible_tab or not self._mic_test_active:
             return False
         src = self._active_source()
         if not src or src.get("mute"):

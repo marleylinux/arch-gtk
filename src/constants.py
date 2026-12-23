@@ -3,7 +3,7 @@ import os
 
 APP_ID = "com.marley.arch-gtk"
 APP_NAME = "arch-gtk"
-APP_VER = "1.0.1"
+APP_VER = "1.0.2"
 REPO_URL = "https://github.com/marleylinux/arch-gtk"
 ISSUE_URL = f"{REPO_URL}/issues"
 
@@ -30,7 +30,7 @@ OVERVIEW_FIELDS = [
     ("battery_str", "Battery", "Battery Status", True),
     ("process_count", "Processes", "Process Count", False),
     ("load_avg", "Load Average", "Load Average", False),
-    ("local_ip", "Local IP", "Local IP Address", True),
+    ("local_ip", "Local IP", "Local IP Address", False),
 ]
 
 DEFAULT_SHOW_ITEMS = {key: default for key, _, _, default in OVERVIEW_FIELDS}
@@ -117,6 +117,67 @@ def detect_full_de_settings() -> str:
         if token in desktop:
             return label
     return ""
+
+
+def atomic_write(path: str, content: str) -> None:
+    """Write text atomically, resolving symlinks and cleaning up temp files on error."""
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{target}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, target)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def remove_managed_config(
+    path: str,
+    marker: str = "arch-gtk",
+    main_conf: str | None = None,
+    include_tokens: tuple[str, ...] = (),
+) -> tuple[bool, bool, str]:
+    """Remove an arch-gtk managed config file and its include line safely.
+
+    Returns (ok, removed, error_message). Never deletes files lacking `marker`.
+    """
+    if not os.path.isfile(path):
+        return True, False, ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            head = f.read(512)
+        if marker not in head:
+            return True, False, ""
+
+        if main_conf and include_tokens and os.path.isfile(main_conf):
+            with open(main_conf, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+            new_lines: list[str] = []
+            changed = False
+            for ln in lines:
+                if any(tok in ln for tok in include_tokens):
+                    if new_lines and "arch-gtk" in new_lines[-1]:
+                        new_lines.pop()
+                    changed = True
+                    continue
+                new_lines.append(ln)
+            if changed:
+                while new_lines and not new_lines[-1].strip():
+                    new_lines.pop()
+                atomic_write(main_conf, ("\n".join(new_lines) + "\n") if new_lines else "")
+
+        os.unlink(path)
+        return True, True, ""
+    except OSError as e:
+        return False, False, str(e)
 
 
 def make_default_ui_settings() -> dict:

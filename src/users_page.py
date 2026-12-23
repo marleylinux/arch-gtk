@@ -243,17 +243,21 @@ class UsersPageController:
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
 
-        def on_response(_d, response):
-            if response != "apply" or getattr(self, "_busy_host", False):
+        submitted = {"done": False}
+
+        def submit():
+            if submitted["done"] or getattr(self, "_busy_host", False):
                 return
             new_host = entry.get_text().strip()
             if new_host == current:
+                submitted["done"] = True
                 return
             ok_v, err_or_clean = users.validate_hostname(new_host)
             if not ok_v:
                 self.app._show_toast(err_or_clean)
                 return
 
+            submitted["done"] = True
             self._busy_host = True
             self.btn_edit_host.set_sensitive(False)
 
@@ -266,6 +270,18 @@ class UsersPageController:
                 GLib.idle_add(self._on_host_done, ok, msg, state)
 
             threading.Thread(target=worker, daemon=True).start()
+
+        def on_enter(_e):
+            if not submitted["done"]:
+                submit()
+                if submitted["done"]:
+                    dialog.close()
+
+        entry.connect("activate", on_enter)
+
+        def on_response(_d, response):
+            if response == "apply":
+                submit()
 
         dialog.connect("response", on_response)
         dialog.present(self.app.win)

@@ -386,16 +386,44 @@ def get_wifi_state(rescan: bool = False) -> dict:
         timeout=12.0 if rescan else 5.0,
     )
 
+    # Resolve actual 802-11-wireless.ssid for saved Wi-Fi profiles so renamed or suffixed profiles match
+    saved_by_ssid: dict[str, dict] = {}
+    for prof in saved_profiles:
+        if prof["active"] or prof["name"] not in saved_by_ssid:
+            saved_by_ssid[prof["name"]] = prof
+
     by_ssid: dict[str, dict] = {}
     if ok_n:
+        visible_ssids: set[str] = set()
+        raw_net_rows: list[list[str]] = []
         for line in net_out.splitlines():
             parts = _split_nmcli_line(line)
             if len(parts) < 6:
                 continue
-            in_use = parts[0].strip() == "*"
             ssid = parts[1]
             if not ssid.strip():
                 continue
+            visible_ssids.add(ssid)
+            raw_net_rows.append(parts)
+
+        # Only query 802-11-wireless.ssid for saved profiles whose NAME does not match a visible SSID
+        if visible_ssids - set(saved_by_ssid.keys()):
+            for prof in saved_profiles:
+                if prof["name"] in visible_ssids:
+                    continue
+                ok_s, out_s = _run_nmcli(
+                    "-g", "802-11-wireless.ssid",
+                    "connection", "show", "uuid", prof["uuid"],
+                    timeout=2.0,
+                )
+                if ok_s:
+                    actual_ssid = out_s.strip()
+                    if actual_ssid and (prof["active"] or actual_ssid not in saved_by_ssid):
+                        saved_by_ssid[actual_ssid] = prof
+
+        for parts in raw_net_rows:
+            in_use = parts[0].strip() == "*"
+            ssid = parts[1]
             try:
                 signal = int(parts[2].strip() or "0")
             except ValueError:
@@ -404,7 +432,7 @@ def get_wifi_state(rescan: bool = False) -> dict:
             band = format_frequency_band(parts[4])
             bssid = parts[5].strip()
 
-            prof = saved_by_name.get(ssid)
+            prof = saved_by_ssid.get(ssid)
             entry = {
                 "ssid": ssid,
                 "in_use": in_use,
@@ -539,15 +567,31 @@ def set_connection_dns(conn_uuid: str, dns_servers: str) -> tuple[bool, str]:
             "connection", "modify", conn_uuid,
             "ipv4.dns", cleaned,
             "ipv4.ignore-auto-dns", "yes",
+            "ipv6.ignore-auto-dns", "yes",
             timeout=6.0,
         )
+        if not ok:
+            ok, err = _run_nmcli(
+                "connection", "modify", conn_uuid,
+                "ipv4.dns", cleaned,
+                "ipv4.ignore-auto-dns", "yes",
+                timeout=6.0,
+            )
     else:
         ok, err = _run_nmcli(
             "connection", "modify", conn_uuid,
             "ipv4.dns", "",
             "ipv4.ignore-auto-dns", "no",
+            "ipv6.ignore-auto-dns", "no",
             timeout=6.0,
         )
+        if not ok:
+            ok, err = _run_nmcli(
+                "connection", "modify", conn_uuid,
+                "ipv4.dns", "",
+                "ipv4.ignore-auto-dns", "no",
+                timeout=6.0,
+            )
     if not ok:
         return False, err
 
@@ -613,11 +657,11 @@ class WifiMonitor:
 
     def __init__(self, on_change: Callable[[], None], debounce_sec: float = 0.25):
         self._on_change = on_change
-        self._debounce_sec = debounce_sec
+        self._debounce_ms = max(1, int(round(debounce_sec * 1000)))
         self._stop_event = threading.Event()
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
-        self._debounce_timer: threading.Timer | None = None
+        self._debounce_source_id: int | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -629,14 +673,21 @@ class WifiMonitor:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="wifi-monitor")
         self._thread.start()
 
+    def _cancel_debounce(self) -> bool:
+        if self._debounce_source_id is not None:
+            GLib.source_remove(self._debounce_source_id)
+            self._debounce_source_id = None
+        return False
+
     def stop(self) -> None:
         self._stop_event.set()
         with self._lock:
-            if self._debounce_timer:
-                self._debounce_timer.cancel()
-                self._debounce_timer = None
             proc = self._proc
             self._proc = None
+        if GLib.MainContext.default().is_owner():
+            self._cancel_debounce()
+        else:
+            GLib.idle_add(self._cancel_debounce)
         if proc:
             try:
                 proc.terminate()
@@ -649,19 +700,22 @@ class WifiMonitor:
                     pass
 
     def _schedule_notify(self) -> None:
-        with self._lock:
-            if self._stop_event.is_set():
-                return
-            if self._debounce_timer:
-                self._debounce_timer.cancel()
-            t = threading.Timer(self._debounce_sec, self._fire_notify)
-            t.daemon = True
-            self._debounce_timer = t
-            t.start()
-
-    def _fire_notify(self) -> None:
         if not self._stop_event.is_set():
-            GLib.idle_add(self._on_change)
+            GLib.idle_add(self._arm_debounce)
+
+    def _arm_debounce(self) -> bool:
+        if self._stop_event.is_set():
+            return False
+        if self._debounce_source_id is not None:
+            GLib.source_remove(self._debounce_source_id)
+        self._debounce_source_id = GLib.timeout_add(self._debounce_ms, self._fire_notify)
+        return False
+
+    def _fire_notify(self) -> bool:
+        self._debounce_source_id = None
+        if not self._stop_event.is_set():
+            self._on_change()
+        return False
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():

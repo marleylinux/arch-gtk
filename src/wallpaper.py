@@ -3,11 +3,12 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
 
-from constants import detect_full_de_settings
+from constants import atomic_write, detect_full_de_settings, remove_managed_config
 
 log = logging.getLogger(__name__)
 
@@ -36,22 +37,7 @@ _SPAWNED_SWAYBG: list[subprocess.Popen] = []
 
 
 def _atomic_write(path: str, content: str) -> None:
-    target = os.path.realpath(path) if os.path.islink(path) else path
-    parent = os.path.dirname(target)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = f"{target}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, target)
-    except Exception:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-        raise
+    atomic_write(path, content)
 
 
 def _is_valid_image(path: str) -> bool:
@@ -105,7 +91,7 @@ def detect_wallpaper_backend() -> dict:
             "id": "swaybg",
             "label": "swaybg",
             "can_save": True,
-            "save_label": "Restore on login (~/.config/autostart)",
+            "save_label": "Restore via ~/.config/autostart (requires uwsm or dex)",
             "save_managed": os.path.isfile(auto_file),
         }
 
@@ -189,6 +175,85 @@ def get_current_wallpaper(backend_id: str) -> str:
                 cand = os.path.expanduser(m.group(1).strip())
                 if _is_valid_image(cand):
                     return cand
+
+    elif backend_id == "sway":
+        for fname in ("wallpaper.conf", "config"):
+            sw_path = os.path.expanduser(f"~/.config/sway/{fname}")
+            if not os.path.isfile(sw_path):
+                continue
+            try:
+                with open(sw_path, "r", errors="replace") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s or s.startswith("#"):
+                            continue
+                        code = s.split("#", 1)[0]
+                        m = re.search(r'\boutput\s+\S+\s+bg\s+(?:"((?:[^"\\]|\\.)+)"|(\S+))', code)
+                        if m:
+                            raw = m.group(1) if m.group(1) is not None else m.group(2)
+                            raw = raw.replace('\\"', '"').replace("\\\\", "\\")
+                            cand = os.path.expanduser(raw.strip())
+                            if _is_valid_image(cand):
+                                return cand
+            except OSError:
+                pass
+
+    elif backend_id == "swaybg":
+        uid_str = str(os.getuid())
+        ok_p, pids_out = _run_cmd(["pgrep", "-u", uid_str, "-x", "swaybg"], timeout=2.0)
+        if ok_p and pids_out:
+            for pid in pids_out.splitlines():
+                pid = pid.strip()
+                if not pid.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        argv = [a.decode("utf-8", errors="replace") for a in f.read().split(b"\x00") if a]
+                    for i, arg in enumerate(argv):
+                        if arg in ("-i", "--image") and i + 1 < len(argv):
+                            cand = os.path.expanduser(argv[i + 1].strip())
+                            if _is_valid_image(cand):
+                                return cand
+                except OSError:
+                    pass
+        auto_file = os.path.expanduser("~/.config/autostart/arch-gtk-wallpaper.desktop")
+        if os.path.isfile(auto_file):
+            try:
+                with open(auto_file, "r", errors="replace") as f:
+                    for line in f:
+                        if line.startswith("Exec="):
+                            raw_exec = line.split("=", 1)[1].strip().replace("\\\\", "\\").replace("%%", "%")
+                            try:
+                                toks = shlex.split(raw_exec)
+                            except ValueError:
+                                toks = []
+                            for i, tok in enumerate(toks):
+                                if tok in ("-i", "--image") and i + 1 < len(toks):
+                                    cand = os.path.expanduser(toks[i + 1].strip())
+                                    if _is_valid_image(cand):
+                                        return cand
+            except OSError:
+                pass
+
+    elif backend_id == "feh":
+        fehbg = os.path.expanduser("~/.fehbg")
+        if os.path.isfile(fehbg):
+            try:
+                with open(fehbg, "r", errors="replace") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s or s.startswith("#"):
+                            continue
+                        try:
+                            toks = shlex.split(s)
+                        except ValueError:
+                            continue
+                        for tok in reversed(toks):
+                            cand = os.path.expanduser(tok)
+                            if _is_valid_image(cand):
+                                return cand
+            except OSError:
+                pass
 
     return ""
 
@@ -378,6 +443,7 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
             except OSError as e:
                 return True, f"Applied live, but could not save hyprpaper.conf: {e}"
             return True, "Wallpaper applied and saved to ~/.config/hypr/hyprpaper.conf"
+        remove_managed_config(os.path.expanduser("~/.config/hypr/hyprpaper.conf"), "Managed by arch-gtk")
         return True, "Wallpaper applied via hyprpaper"
 
     if backend_id == "sway":
@@ -404,6 +470,13 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
             except OSError as e:
                 return True, f"Applied live, but could not save Sway config: {e}"
             return True, "Wallpaper applied and saved to Sway config"
+        sw_dir = os.path.expanduser("~/.config/sway")
+        remove_managed_config(
+            os.path.join(sw_dir, "wallpaper.conf"),
+            "Managed by arch-gtk",
+            main_conf=os.path.join(sw_dir, "config"),
+            include_tokens=("wallpaper.conf",),
+        )
         return True, "Wallpaper applied on Sway"
 
     if backend_id == "swaybg":
@@ -465,6 +538,10 @@ def apply_wallpaper(backend_id: str, image_path: str, fit_mode: str = "cover", s
             except OSError as e:
                 return True, f"Applied live, but could not save autostart: {e}"
             return True, "Wallpaper applied and set to restore on login"
+        remove_managed_config(
+            os.path.expanduser("~/.config/autostart/arch-gtk-wallpaper.desktop"),
+            "arch-gtk Wallpaper",
+        )
         return True, "Wallpaper applied via swaybg"
 
     if backend_id == "feh":

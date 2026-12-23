@@ -221,7 +221,12 @@ def check_aur_updates() -> dict:
         return {"ok": False, "checked": False, "updates": [], "note": ""}
 
     rc, out, err = _run_cmd([helper, "-Qua"], timeout=25.0)
-    if rc == 0 or (rc == 1 and not err.strip()):
+    err_low = err.strip().lower()
+    fatal_err = any(
+        tok in err_low
+        for tok in ("error:", "failed", "could not", "connection", "timed out", "no such", "not found")
+    )
+    if rc == 0 or (rc == 1 and not fatal_err):
         updates = parse_update_lines(out, f"AUR ({helper})")
         updates.sort(key=lambda u: u["name"].lower())
         return {"ok": True, "checked": True, "updates": updates, "note": ""}

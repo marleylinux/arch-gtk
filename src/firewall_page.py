@@ -16,6 +16,7 @@ class FirewallPageController:
         self._refreshing = False
         self._updating = False
         self._busy = False
+        self._unlocked_ufw_rules: list[dict] | None = None
 
         self.root = self._build_ui()
 
@@ -240,7 +241,15 @@ class FirewallPageController:
                 f"Incoming: {state.get('default_incoming', 'Deny')}  •  Outgoing: {state.get('default_outgoing', 'Allow')}"
             )
 
-            self._render_rules(state.get("rules", []))
+            rules = state.get("rules", [])
+            if (
+                backend == "ufw"
+                and enabled
+                and state.get("rules_unreadable")
+                and self._unlocked_ufw_rules is not None
+            ):
+                rules = self._unlocked_ufw_rules
+            self._render_rules(rules)
         finally:
             self._updating = False
         return False
@@ -262,11 +271,18 @@ class FirewallPageController:
                     if backend != "firewalld"
                     else "Turn on Firewall Protection above to view and manage firewalld rules"
                 )
-            elif self._state.get("rules_unreadable"):
+            elif self._state.get("rules_unreadable") and self._unlocked_ufw_rules is None:
                 empty.set_title("Existing UFW rules require root to list")
                 empty.set_subtitle(
-                    "UFW rule files are root-only on this system. You can still add rules above, or run `sudo ufw status` in terminal."
+                    "UFW rule files are root only on this system. Unlock them below or add new rules above."
                 )
+                btn_unlock = Gtk.Button(label="Unlock Rules")
+                btn_unlock.add_css_class("net-action-btn")
+                btn_unlock.add_css_class("pill")
+                btn_unlock.set_valign(Gtk.Align.CENTER)
+                btn_unlock.set_sensitive(not self._busy)
+                btn_unlock.connect("clicked", self._on_unlock_ufw_rules_clicked)
+                empty.add_suffix(btn_unlock)
             else:
                 empty.set_title("No custom port rules")
                 empty.set_subtitle(
@@ -312,6 +328,29 @@ class FirewallPageController:
         self.row_enabled.set_sensitive(not busy)
         self.btn_add_rule.set_sensitive((not busy) and (not fwd_stopped))
 
+    def _on_unlock_ufw_rules_clicked(self, _btn) -> None:
+        if self._busy:
+            return
+        self._set_busy(True)
+
+        def worker():
+            ok, rules, err = firewall.get_ufw_rules_privileged()
+            GLib.idle_add(self._on_unlock_ufw_done, ok, rules, err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_unlock_ufw_done(self, ok: bool, rules: list[dict], err: str) -> bool:
+        self._set_busy(False)
+        if ok:
+            self._unlocked_ufw_rules = rules
+            self.app._show_toast(
+                f"Loaded {len(rules)} UFW rule(s)" if rules else "No custom UFW rules configured"
+            )
+            self._render_rules(rules)
+        else:
+            self.app._show_toast(err or "Could not load UFW rules")
+        return False
+
     def _on_toggle_enabled(self, switch_row: Adw.SwitchRow, _spec) -> None:
         if self._updating or self._busy:
             return
@@ -319,6 +358,7 @@ class FirewallPageController:
         backend = self._state.get("backend")
         if not backend:
             return
+        self._unlocked_ufw_rules = None
         self._set_busy(True)
 
         def worker():
@@ -371,8 +411,10 @@ class FirewallPageController:
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
 
-        def on_response(_d, response):
-            if response != "add" or self._busy:
+        submitted = {"done": False}
+
+        def submit():
+            if submitted["done"] or self._busy:
                 return
             port_val = port_entry.get_text().strip()
             proto_map = {0: "any", 1: "tcp", 2: "udp"}
@@ -384,6 +426,8 @@ class FirewallPageController:
                 self.app._show_toast(err)
                 return
 
+            submitted["done"] = True
+            self._unlocked_ufw_rules = None
             self._set_busy(True)
 
             def worker():
@@ -392,6 +436,18 @@ class FirewallPageController:
                 GLib.idle_add(self._on_action_done, f"Added rule for {port_val}", ok, err_msg, state)
 
             threading.Thread(target=worker, daemon=True).start()
+
+        def on_enter(_e):
+            if not submitted["done"]:
+                submit()
+                if submitted["done"]:
+                    dialog.close()
+
+        port_entry.connect("activate", on_enter)
+
+        def on_response(_d, response):
+            if response == "add":
+                submit()
 
         dialog.connect("response", on_response)
         dialog.present(self.app.win)
@@ -414,6 +470,7 @@ class FirewallPageController:
         def on_response(_d, response):
             if response != "delete" or self._busy:
                 return
+            self._unlocked_ufw_rules = None
             self._set_busy(True)
 
             def worker():
