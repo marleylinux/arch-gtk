@@ -21,7 +21,6 @@ class DateTimePageController:
         self._clock_timer_id: int | None = None
 
         self.root = self._build_ui()
-        self._start_clock_timer()
 
     def _build_ui(self) -> Gtk.ScrolledWindow:
         scrolled = Gtk.ScrolledWindow()
@@ -160,6 +159,14 @@ class DateTimePageController:
         return scrolled
 
     # ── Live Clock ─────────────────────────────────────────────────────────────
+
+    def on_tab_entered(self) -> None:
+        self._tick_clock()
+        self._start_clock_timer()
+        self.refresh_async()
+
+    def on_tab_left(self) -> None:
+        self.cleanup()
 
     def _start_clock_timer(self) -> None:
         if self._clock_timer_id is None:

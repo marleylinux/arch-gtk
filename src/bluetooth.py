@@ -308,11 +308,13 @@ class BluetoothMonitor:
         self._agent_registered: bool = False
         self._debounce_source_id: int | None = None
         self._stopped = False
+        self._agent_registering = False
 
     def start(self) -> None:
         if self._bus is not None:
             return
         self._stopped = False
+        self._agent_registering = False
         bus = _get_system_bus()
         if not bus:
             return
@@ -367,12 +369,12 @@ class BluetoothMonitor:
 
     def ensure_agent_registered(self) -> None:
         """Re-register the BlueZ pairing agent if bluetooth.service started late or restarted."""
-        if not self._bus or self._agent_registered:
+        if not self._bus or self._agent_registered or self._agent_registering:
             return
         self._register_agent()
 
     def _register_agent(self) -> None:
-        if not self._bus:
+        if not self._bus or self._agent_registering:
             return
         try:
             if not self._agent_reg_id:
@@ -384,15 +386,33 @@ class BluetoothMonitor:
                     None,
                     None,
                 )
-            ok, _, err = _call_dbus(
+            self._agent_registering = True
+            self._bus.call(
+                BLUEZ_BUS,
                 "/org/bluez",
                 AGENT_MGR_IFACE,
                 "RegisterAgent",
                 GLib.Variant("(os)", (AGENT_PATH, "DisplayYesNo")),
-                timeout_ms=3000,
+                None,
+                Gio.DBusCallFlags.NONE,
+                3000,
+                None,
+                self._on_register_agent_done,
             )
-            if ok or "already exists" in err.lower():
+        except Exception as e:
+            self._agent_registering = False
+            log.debug("Bluetooth agent registration skipped: %s", e)
+
+    def _on_register_agent_done(self, bus: Gio.DBusConnection, res: Gio.AsyncResult) -> None:
+        self._agent_registering = False
+        try:
+            bus.call_finish(res)
+            self._agent_registered = True
+        except GLib.Error as e:
+            if "already exists" in (e.message or "").lower():
                 self._agent_registered = True
+            else:
+                log.debug("Bluetooth agent registration skipped: %s", e.message)
         except Exception as e:
             log.debug("Bluetooth agent registration skipped: %s", e)
 
@@ -444,8 +464,17 @@ class BluetoothMonitor:
             invocation.return_value(None)
             return
 
-        if method in ("RequestAuthorization", "AuthorizeService"):
-            invocation.return_value(None)
+        if method in ("RequestAuthorization", "AuthorizeService") and len(args) >= 1:
+            dev_name = self._device_label(args[0])
+            if self._on_confirm_passkey:
+                def done_auth(accepted: bool):
+                    if accepted:
+                        invocation.return_value(None)
+                    else:
+                        invocation.return_dbus_error("org.bluez.Error.Rejected", "Authorization rejected")
+                GLib.idle_add(self._on_confirm_passkey, dev_name, -1, done_auth)
+            else:
+                invocation.return_dbus_error("org.bluez.Error.Rejected", "No UI handler")
             return
 
         if method == "RequestConfirmation" and len(args) >= 2:

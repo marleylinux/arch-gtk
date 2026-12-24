@@ -1,9 +1,10 @@
 """Shared constants, defaults, and theme palettes for arch-gtk."""
 import os
+import threading
 
 APP_ID = "com.marley.arch-gtk"
 APP_NAME = "arch-gtk"
-APP_VER = "1.0.2"
+APP_VER = "1.0.3"
 REPO_URL = "https://github.com/marleylinux/arch-gtk"
 ISSUE_URL = f"{REPO_URL}/issues"
 
@@ -125,7 +126,7 @@ def atomic_write(path: str, content: str) -> None:
     parent = os.path.dirname(target)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    tmp_path = f"{target}.{os.getpid()}.tmp"
+    tmp_path = f"{target}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -137,6 +138,17 @@ def atomic_write(path: str, content: str) -> None:
             except OSError:
                 pass
         raise
+
+
+def is_managed_config(path: str, marker: str = "arch-gtk") -> bool:
+    """Return True only if path exists and contains marker near the top."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return marker in f.read(512)
+    except OSError:
+        return False
 
 
 def remove_managed_config(

@@ -715,6 +715,7 @@ class ArchMaintPageController:
         self._history_rows.clear()
 
         if recent:
+            self.row_history.set_subtitle("Last 20 installs, upgrades, and removals from /var/log/pacman.log")
             self.row_history.set_enable_expansion(True)
             for entry in recent:
                 r = Adw.ActionRow()

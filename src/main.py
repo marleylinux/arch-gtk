@@ -193,7 +193,11 @@ class ArchGtkApp(Adw.Application):
             self.audio_monitor.start()
 
     def _on_audio_event(self) -> bool:
-        if self.audio_controller:
+        if (
+            self.audio_controller
+            and hasattr(self, "view_stack")
+            and self.view_stack.get_visible_child_name() == "audio"
+        ):
             self.audio_controller.refresh_async()
         return False
 
@@ -206,7 +210,11 @@ class ArchGtkApp(Adw.Application):
             self.wifi_monitor.start()
 
     def _on_wifi_event(self) -> bool:
-        if self.wifi_controller:
+        if (
+            self.wifi_controller
+            and hasattr(self, "view_stack")
+            and self.view_stack.get_visible_child_name() == "wifi"
+        ):
             self.wifi_controller.refresh_async(rescan=False)
         return False
 
@@ -225,7 +233,11 @@ class ArchGtkApp(Adw.Application):
             self.bluetooth_monitor.start()
 
     def _on_bluetooth_event(self) -> bool:
-        if self.bluetooth_controller:
+        if (
+            self.bluetooth_controller
+            and hasattr(self, "view_stack")
+            and self.view_stack.get_visible_child_name() == "bluetooth"
+        ):
             self.bluetooth_controller.refresh_async()
         return False
 
@@ -276,6 +288,12 @@ class ArchGtkApp(Adw.Application):
         if self._refreshing:
             return
         self._refreshing = True
+
+        # Seed CPU baseline before the worker thread starts so the first tick has a real delta
+        if self.prev_total == 0.0:
+            idle, total = backend.get_live_cpu_utilization()
+            self.prev_idle = idle
+            self.prev_total = total
 
         def fetch():
             try:

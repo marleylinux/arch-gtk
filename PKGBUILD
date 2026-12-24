@@ -1,6 +1,6 @@
 # Maintainer: Marley <warburtonmarley@proton.me>
 pkgname=arch-gtk
-pkgver=1.0.2
+pkgver=1.0.3
 pkgrel=1
 pkgdesc="A clean GTK4/Libadwaita system settings and telemetry app for Arch Linux."
 arch=('any')

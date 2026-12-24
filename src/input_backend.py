@@ -7,7 +7,7 @@ import shlex
 import shutil
 import subprocess
 
-from constants import atomic_write, detect_full_de_settings, remove_managed_config
+from constants import atomic_write, detect_full_de_settings, is_managed_config, remove_managed_config
 
 log = logging.getLogger(__name__)
 
@@ -219,10 +219,26 @@ def _parse_bool_token(val: str) -> bool | None:
     return None
 
 
+def _get_hypr_connected_mice() -> set[str] | None:
+    """Return currently connected mouse names from `hyprctl devices -j`, or None if unavailable."""
+    ok, out = _run_cmd(["hyprctl", "devices", "-j"], timeout=2.5)
+    if not ok or not out.strip():
+        return None
+    try:
+        data = json.loads(out)
+        mice = data.get("mice")
+        if isinstance(mice, list):
+            return {str(m.get("name")).strip() for m in mice if isinstance(m, dict) and m.get("name")}
+    except json.JSONDecodeError:
+        pass
+    return None
+
+
 def _detect_hypr_device_overrides() -> list[dict]:
     """Find per device mouse blocks in input.lua / hyprland.lua / input.conf / hyprland.conf."""
     overrides: list[dict] = []
     seen: set[str] = set()
+    connected_mice = _get_hypr_connected_mice()
 
     for fname in ("input.lua", "hyprland.lua"):
         lua_path = os.path.expanduser(f"~/.config/hypr/{fname}")
@@ -240,6 +256,8 @@ def _detect_hypr_device_overrides() -> list[dict]:
                 name = nm.group(1).strip()
                 if not name or name in seen:
                     continue
+                if connected_mice is not None and name == "epic-mouse-v1" and name not in connected_mice:
+                    continue
                 seen.add(name)
                 sm = re.search(r"\bsensitivity\s*=\s*(-?\d+(?:\.\d+)?)", body)
                 am = re.search(r'\baccel_profile\s*=\s*["\'](flat|adaptive)["\']', body, re.IGNORECASE)
@@ -247,6 +265,7 @@ def _detect_hypr_device_overrides() -> list[dict]:
                 lh = re.search(r"\bleft_handed\s*=\s*(true|false|0|1)", body, re.IGNORECASE)
                 overrides.append({
                     "name": name,
+                    "connected": (name in connected_mice) if connected_mice is not None else False,
                     "sensitivity": float(sm.group(1)) if sm else None,
                     "accel_profile": am.group(1).lower() if am else None,
                     "natural_scroll": _parse_bool_token(ns.group(1)) if ns else None,
@@ -271,6 +290,8 @@ def _detect_hypr_device_overrides() -> list[dict]:
                 name = nm.group(1).strip()
                 if not name or name in seen:
                     continue
+                if connected_mice is not None and name == "epic-mouse-v1" and name not in connected_mice:
+                    continue
                 seen.add(name)
                 sm = re.search(r"\bsensitivity\s*=\s*(-?\d+(?:\.\d+)?)", body)
                 am = re.search(r"\baccel_profile\s*=\s*(flat|adaptive)\b", body, re.IGNORECASE)
@@ -278,6 +299,7 @@ def _detect_hypr_device_overrides() -> list[dict]:
                 lh = re.search(r"\bleft_handed\s*=\s*(true|false|yes|no|0|1)\b", body, re.IGNORECASE)
                 overrides.append({
                     "name": name,
+                    "connected": (name in connected_mice) if connected_mice is not None else False,
                     "sensitivity": float(sm.group(1)) if sm else None,
                     "accel_profile": am.group(1).lower() if am else None,
                     "natural_scroll": _parse_bool_token(ns.group(1)) if ns else None,
@@ -287,6 +309,88 @@ def _detect_hypr_device_overrides() -> list[dict]:
             pass
 
     return overrides
+
+
+def _extract_existing_hypr_lua(path: str, exclude_dev: str) -> tuple[str, list[str]]:
+    """Preserve saved global mouse lines and other hl.device blocks from a managed input.lua."""
+    if not is_managed_config(path):
+        return "", []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return "", []
+
+    mouse_lines: list[str] = []
+    in_input = False
+    in_touchpad = False
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if re.match(r"^input\s*=\s*\{", s):
+            in_input = True
+            continue
+        if in_input:
+            if re.match(r"^touchpad\s*=\s*\{", s):
+                in_touchpad = True
+                continue
+            if in_touchpad:
+                if s.startswith("}"):
+                    in_touchpad = False
+                continue
+            if s.startswith("}"):
+                in_input = False
+                continue
+            if re.match(r"^(sensitivity|accel_profile|natural_scroll|left_handed)\s*=", s):
+                mouse_lines.append("        " + s + ("" if s.endswith(",") else ","))
+
+    devices: list[str] = []
+    for m in re.finditer(r"hl\.device\s*\(\s*\{([^{}]*)\}\s*\)", txt, re.DOTALL):
+        nm = re.search(r'\bname\s*=\s*["\']([^"\']+)["\']', m.group(1))
+        if nm and nm.group(1).strip() != exclude_dev:
+            devices.append(m.group(0).strip() + "\n")
+
+    return ("\n".join(mouse_lines) + "\n") if mouse_lines else "", devices
+
+
+def _extract_existing_hypr_conf(path: str, exclude_dev: str) -> tuple[str, list[str]]:
+    """Preserve saved global mouse lines and other device blocks from a managed input.conf."""
+    if not is_managed_config(path):
+        return "", []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return "", []
+
+    mouse_lines: list[str] = []
+    in_input = False
+    in_touchpad = False
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if re.match(r"^input\s*\{", s):
+            in_input = True
+            continue
+        if in_input:
+            if re.match(r"^touchpad\s*\{", s):
+                in_touchpad = True
+                continue
+            if in_touchpad:
+                if s.startswith("}"):
+                    in_touchpad = False
+                continue
+            if s.startswith("}"):
+                in_input = False
+                continue
+            if re.match(r"^(sensitivity|accel_profile|natural_scroll|left_handed)\s*=", s):
+                mouse_lines.append("    " + s)
+
+    devices: list[str] = []
+    for m in re.finditer(r"device\s*\{([^{}]*)\}", txt, re.DOTALL):
+        nm = re.search(r"^\s*name\s*=\s*(.+?)\s*$", m.group(1), re.MULTILINE)
+        if nm and nm.group(1).strip() != exclude_dev:
+            devices.append(m.group(0).strip() + "\n")
+
+    return ("\n".join(mouse_lines) + "\n") if mouse_lines else "", devices
 
 
 def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
@@ -303,14 +407,20 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
     target_device = str(cfg.get("target_device") or "").strip()
     safe_dev = re.sub(r'[\\"\n\r;\[\]]', "", target_device)
 
+    # When targeting a specific mouse override, leave global mouse settings untouched
+    lua_mouse_lines = ""
+    if not safe_dev:
+        lua_mouse_lines = (
+            f"        sensitivity = {sens:.2f},\n"
+            f'        accel_profile = "{accel}",\n'
+            f"        natural_scroll = {'true' if nat else 'false'},\n"
+            f"        left_handed = {'true' if left else 'false'},\n"
+        )
     lua_table = (
         "hl.config({\n"
         "    input = {\n"
-        f"        sensitivity = {sens:.2f},\n"
-        f'        accel_profile = "{accel}",\n'
-        f"        natural_scroll = {'true' if nat else 'false'},\n"
-        f"        left_handed = {'true' if left else 'false'},\n"
-        f"        repeat_rate = {rate},\n"
+        + lua_mouse_lines
+        + f"        repeat_rate = {rate},\n"
         f"        repeat_delay = {delay},\n"
         f'        kb_layout = "{layout}",\n'
         "        touchpad = {\n"
@@ -341,18 +451,22 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
         if not ok_d or out_d.strip().lower() != "ok":
             return False, out_d or "Failed to apply per-device mouse settings"
     if not is_lua_live:
-        batch_parts = [
-            f"keyword input:sensitivity {sens:.2f}",
-            f"keyword input:accel_profile {accel}",
-            f"keyword input:natural_scroll {'true' if nat else 'false'}",
-            f"keyword input:left_handed {'true' if left else 'false'}",
+        batch_parts = []
+        if not safe_dev:
+            batch_parts.extend([
+                f"keyword input:sensitivity {sens:.2f}",
+                f"keyword input:accel_profile {accel}",
+                f"keyword input:natural_scroll {'true' if nat else 'false'}",
+                f"keyword input:left_handed {'true' if left else 'false'}",
+            ])
+        batch_parts.extend([
             f"keyword input:repeat_rate {rate}",
             f"keyword input:repeat_delay {delay}",
             f"keyword input:kb_layout {layout}",
             f"keyword input:touchpad:tap-to-click {'true' if tp_tap else 'false'}",
             f"keyword input:touchpad:natural_scroll {'true' if tp_nat else 'false'}",
             f"keyword input:touchpad:disable_while_typing {'true' if tp_dwt else 'false'}",
-        ]
+        ])
         if safe_dev:
             batch_parts.extend([
                 f"keyword device[{safe_dev}]:sensitivity {sens:.2f}",
@@ -369,9 +483,30 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
             hypr_dir = os.path.expanduser("~/.config/hypr")
             if _is_hyprland_lua():
                 out_file = os.path.join(hypr_dir, "input.lua")
+                prev_mouse, prev_devs = _extract_existing_hypr_lua(out_file, safe_dev)
+                saved_mouse = prev_mouse if safe_dev else lua_mouse_lines
+                saved_lua_table = (
+                    "hl.config({\n"
+                    "    input = {\n"
+                    + saved_mouse
+                    + f"        repeat_rate = {rate},\n"
+                    f"        repeat_delay = {delay},\n"
+                    f'        kb_layout = "{layout}",\n'
+                    "        touchpad = {\n"
+                    f"            tap_to_click = {'true' if tp_tap else 'false'},\n"
+                    f"            natural_scroll = {'true' if tp_nat else 'false'},\n"
+                    f"            disable_while_typing = {'true' if tp_dwt else 'false'},\n"
+                    "        },\n"
+                    "    },\n"
+                    "})\n"
+                )
+                all_dev_blocks = list(prev_devs)
+                if lua_device_block:
+                    all_dev_blocks.append(lua_device_block)
+                dev_tail = ("\n" + "\n".join(b.rstrip() for b in all_dev_blocks) + "\n") if all_dev_blocks else ""
                 _atomic_write(
                     out_file,
-                    "-- Managed by arch-gtk\n" + lua_table + ("\n" + lua_device_block if lua_device_block else ""),
+                    "-- Managed by arch-gtk\n" + saved_lua_table + dev_tail,
                 )
                 main_lua = os.path.join(hypr_dir, "hyprland.lua")
                 if os.path.isfile(main_lua):
@@ -390,10 +525,11 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
                         )
             else:
                 out_file = os.path.join(hypr_dir, "input.conf")
-                dev_conf = ""
+                prev_mouse, prev_devs = _extract_existing_hypr_conf(out_file, safe_dev)
+                all_dev_blocks = list(prev_devs)
                 if safe_dev:
-                    dev_conf = (
-                        "\ndevice {\n"
+                    all_dev_blocks.append(
+                        "device {\n"
                         f"    name = {safe_dev}\n"
                         f"    sensitivity = {sens:.2f}\n"
                         f"    accel_profile = {accel}\n"
@@ -401,14 +537,22 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
                         f"    left_handed = {'true' if left else 'false'}\n"
                         "}\n"
                     )
+                conf_mouse_lines = ""
+                if not safe_dev:
+                    conf_mouse_lines = (
+                        f"    sensitivity = {sens:.2f}\n"
+                        f"    accel_profile = {accel}\n"
+                        f"    natural_scroll = {'true' if nat else 'false'}\n"
+                        f"    left_handed = {'true' if left else 'false'}\n"
+                    )
+                else:
+                    conf_mouse_lines = prev_mouse
+                dev_tail = ("\n" + "\n".join(b.rstrip() for b in all_dev_blocks) + "\n") if all_dev_blocks else ""
                 conf_txt = (
                     "# Managed by arch-gtk\n"
                     "input {\n"
-                    f"    sensitivity = {sens:.2f}\n"
-                    f"    accel_profile = {accel}\n"
-                    f"    natural_scroll = {'true' if nat else 'false'}\n"
-                    f"    left_handed = {'true' if left else 'false'}\n"
-                    f"    repeat_rate = {rate}\n"
+                    + conf_mouse_lines
+                    + f"    repeat_rate = {rate}\n"
                     f"    repeat_delay = {delay}\n"
                     f"    kb_layout = {layout}\n"
                     "    touchpad {\n"
@@ -417,7 +561,7 @@ def _apply_hyprland(cfg: dict, save: bool) -> tuple[bool, str]:
                     f"        disable_while_typing = {'true' if tp_dwt else 'false'}\n"
                     "    }\n"
                     "}\n"
-                    + dev_conf
+                    + dev_tail
                 )
                 _atomic_write(out_file, conf_txt)
                 main_conf = os.path.join(hypr_dir, "hyprland.conf")
@@ -1299,7 +1443,7 @@ def get_input_state() -> dict:
         cfg = _read_hyprland_input()
         is_lua = _is_hyprland_lua()
         save_path = "~/.config/hypr/input.lua" if is_lua else "~/.config/hypr/input.conf"
-        save_exists = os.path.isfile(os.path.expanduser(save_path))
+        save_exists = is_managed_config(os.path.expanduser(save_path))
         overrides = _detect_hypr_device_overrides()
         note = ""
         if overrides:
@@ -1345,7 +1489,7 @@ def get_input_state() -> dict:
             "backend_label": "Sway (swaymsg)",
             "can_save": True,
             "save_label": "Save to ~/.config/sway/input.conf",
-            "save_exists": os.path.isfile(sway_save),
+            "save_exists": is_managed_config(sway_save),
             "has_touchpad": tp,
             "device_overrides": [],
             "settings": _read_sway_input(),
@@ -1371,7 +1515,7 @@ def get_input_state() -> dict:
             "backend_label": "River (riverctl)",
             "can_save": True,
             "save_label": "Save to ~/.config/river/input.sh",
-            "save_exists": os.path.isfile(river_save),
+            "save_exists": is_managed_config(river_save),
             "has_touchpad": tp,
             "device_overrides": [],
             "settings": _read_river_input(),

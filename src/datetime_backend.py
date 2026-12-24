@@ -35,7 +35,7 @@ def parse_timedatectl_show(text: str) -> dict:
             k, v = line.split("=", 1)
             props[k.strip()] = v.strip()
     return {
-        "timezone": props.get("Timezone", "UTC"),
+        "timezone": props.get("Timezone") or "UTC",
         "local_rtc": props.get("LocalRTC", "no").lower() == "yes",
         "can_ntp": props.get("CanNTP", "no").lower() == "yes",
         "ntp_enabled": props.get("NTP", "no").lower() == "yes",

@@ -226,6 +226,25 @@ def _get_tailscale_status() -> dict:
         return {"installed": True, "running": False, "ip": "", "state": "Stopped"}
 
 
+_UUID_SSID_CACHE: dict[str, str] = {}
+
+
+def _get_saved_profile_ssid(uuid: str) -> str:
+    """Return cached 802-11-wireless.ssid for a saved Wi-Fi connection UUID."""
+    cached = _UUID_SSID_CACHE.get(uuid)
+    if cached is not None:
+        return cached
+    ok_s, out_s = _run_nmcli(
+        "-g", "802-11-wireless.ssid",
+        "connection", "show", "uuid", uuid,
+        timeout=2.0,
+    )
+    val = out_s.strip() if ok_s else ""
+    if ok_s:
+        _UUID_SSID_CACHE[uuid] = val
+    return val
+
+
 def get_wifi_state(rescan: bool = False) -> dict:
     """Query NetworkManager Ethernet, Wi-Fi, DNS, VPN, and Tailscale state."""
     base = {
@@ -406,20 +425,19 @@ def get_wifi_state(rescan: bool = False) -> dict:
             visible_ssids.add(ssid)
             raw_net_rows.append(parts)
 
-        # Only query 802-11-wireless.ssid for saved profiles whose NAME does not match a visible SSID
+        # Prune cached UUIDs that no longer exist and only query uncached saved profiles
+        active_uuids = {p["uuid"] for p in saved_profiles if p.get("uuid")}
+        for stale_u in list(_UUID_SSID_CACHE.keys()):
+            if stale_u not in active_uuids:
+                _UUID_SSID_CACHE.pop(stale_u, None)
+
         if visible_ssids - set(saved_by_ssid.keys()):
             for prof in saved_profiles:
                 if prof["name"] in visible_ssids:
                     continue
-                ok_s, out_s = _run_nmcli(
-                    "-g", "802-11-wireless.ssid",
-                    "connection", "show", "uuid", prof["uuid"],
-                    timeout=2.0,
-                )
-                if ok_s:
-                    actual_ssid = out_s.strip()
-                    if actual_ssid and (prof["active"] or actual_ssid not in saved_by_ssid):
-                        saved_by_ssid[actual_ssid] = prof
+                actual_ssid = _get_saved_profile_ssid(prof["uuid"])
+                if actual_ssid and (prof["active"] or actual_ssid not in saved_by_ssid):
+                    saved_by_ssid[actual_ssid] = prof
 
         for parts in raw_net_rows:
             in_use = parts[0].strip() == "*"

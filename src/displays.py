@@ -10,7 +10,7 @@ from typing import Any
 
 from gi.repository import Gdk, Gio, GLib
 
-from constants import atomic_write, detect_full_de_settings, remove_managed_config
+from constants import atomic_write, detect_full_de_settings, is_managed_config, remove_managed_config
 
 log = logging.getLogger(__name__)
 
@@ -341,7 +341,7 @@ class HyprlandBackend:
         )
 
     def has_saved_file(self) -> bool:
-        return os.path.isfile(self._saved_file_path())
+        return is_managed_config(self._saved_file_path())
 
     def get_monitors(self) -> tuple[bool, list[dict], str]:
         self._detect_lua_mode()
@@ -522,7 +522,7 @@ class SwayBackend:
     supports_mirror = False
 
     def has_saved_file(self) -> bool:
-        return os.path.isfile(os.path.expanduser("~/.config/sway/monitors.conf"))
+        return is_managed_config(os.path.expanduser("~/.config/sway/monitors.conf"))
 
     def get_monitors(self) -> tuple[bool, list[dict], str]:
         ok, out = _run_cmd(["swaymsg", "-t", "get_outputs"])
@@ -686,7 +686,7 @@ class NiriBackend:
     supports_mirror = False
 
     def has_saved_file(self) -> bool:
-        return os.path.isfile(os.path.expanduser("~/.config/niri/monitors.kdl"))
+        return is_managed_config(os.path.expanduser("~/.config/niri/monitors.kdl"))
 
     def get_monitors(self) -> tuple[bool, list[dict], str]:
         ok, out = _run_cmd(["niri", "msg", "-j", "outputs"])

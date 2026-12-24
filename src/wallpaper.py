@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 
-from constants import atomic_write, detect_full_de_settings, remove_managed_config
+from constants import atomic_write, detect_full_de_settings, is_managed_config, remove_managed_config
 
 log = logging.getLogger(__name__)
 
@@ -117,7 +117,7 @@ def detect_wallpaper_backend() -> dict:
             "label": "Sway",
             "can_save": True,
             "save_label": "Save to ~/.config/sway/wallpaper.conf",
-            "save_managed": os.path.isfile(sw_conf),
+            "save_managed": is_managed_config(sw_conf),
         }
 
     if is_wayland:

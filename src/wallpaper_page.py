@@ -22,6 +22,7 @@ class WallpaperPageController:
         self._save_switch_initialized = False
         self._thumb_gen = 0
         self._thumb_buttons: dict[str, Gtk.Button] = {}
+        self._thumb_pics: dict[str, Gtk.Picture] = {}
 
         self.root = self._build_ui()
 
@@ -396,6 +397,7 @@ class WallpaperPageController:
         self._thumb_gen += 1
         gen = self._thumb_gen
         self._thumb_buttons.clear()
+        self._thumb_pics.clear()
 
         while child := self.gallery_flow.get_first_child():
             self.gallery_flow.remove(child)
@@ -405,7 +407,7 @@ class WallpaperPageController:
             return
 
         # Build lightweight placeholder tiles first, then decode scaled thumbnails off the main thread
-        targets: list[tuple[str, Gtk.Picture]] = []
+        target_paths: list[str] = []
         sel_real = os.path.realpath(self._selected_path) if self._selected_path else ""
 
         for img_path in images:
@@ -426,24 +428,27 @@ class WallpaperPageController:
 
             self.gallery_flow.append(btn)
             self._thumb_buttons[img_path] = btn
-            targets.append((img_path, pic))
+            self._thumb_pics[img_path] = pic
+            target_paths.append(img_path)
 
         def worker():
-            for img_path, pic in targets:
+            for img_path in target_paths:
                 if gen != self._thumb_gen:
                     return
                 try:
                     pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(img_path, 240, 144, True)
                     if pb:
-                        GLib.idle_add(self._set_thumb_pb, gen, pic, pb)
+                        GLib.idle_add(self._set_thumb_pb, gen, img_path, pb)
                 except Exception:
                     pass
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _set_thumb_pb(self, gen: int, pic: Gtk.Picture, pb: GdkPixbuf.Pixbuf) -> bool:
+    def _set_thumb_pb(self, gen: int, img_path: str, pb: GdkPixbuf.Pixbuf) -> bool:
         if gen == self._thumb_gen:
-            pic.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
+            pic = self._thumb_pics.get(img_path)
+            if pic is not None:
+                pic.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
         return False
 
     # ── Handlers ───────────────────────────────────────────────────────────────

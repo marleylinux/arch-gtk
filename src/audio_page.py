@@ -443,6 +443,9 @@ class AudioPageController:
                 self.refresh_async()
             return False
 
+        if getattr(self.app, "audio_monitor", None):
+            self.app.audio_monitor.start()
+
         self.stack.set_visible_child_name("ready")
         self.server_pill.set_text(f"● {state.get('server_name', 'Audio')}")
 

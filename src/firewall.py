@@ -9,10 +9,10 @@ import xml.etree.ElementTree as ET
 log = logging.getLogger(__name__)
 
 _UFW_TUPLE_RE = re.compile(
-    r"^###\s+tuple\s+###\s+(allow|deny|reject|limit)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(in|out)(?:\s|$)"
+    r"^###\s+tuple\s+###\s+(allow|deny|reject|limit)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(in|out)(?:_\S+)?(?:\s|$)"
 )
 _UFW_NUMBERED_RE = re.compile(
-    r"^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?\s+(.+?)\s*$",
+    r"^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?\s+(.+?)\s*$",
     re.IGNORECASE,
 )
 _SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
@@ -124,19 +124,20 @@ def parse_ufw_status_numbered(text: str) -> list[dict]:
 
         is_v6 = "(v6)" in to_raw or "(v6)" in src_raw
         to_clean = re.sub(r"\s*\(v6\)\s*", "", to_raw).strip()
-        # Strip trailing interface qualifier like "on eth0" if present
-        to_tok = to_clean.split()[0] if to_clean else ""
+        # Strip trailing interface qualifier like "on eth0" while preserving multiword app profiles
+        to_tok = re.sub(r"\s+on\s+\S+$", "", to_clean).strip()
         if not to_tok:
             continue
 
-        if "/" in to_tok:
+        if "/" in to_tok and " " not in to_tok:
             port, proto = to_tok.split("/", 1)
             proto = proto.lower()
         else:
             port, proto = to_tok, "any"
 
         spec = f"{port}/{proto}" if proto != "any" else port
-        src_clean = re.sub(r"\s*\(v6\)\s*", "", src_raw).strip()
+        src_no_comment = re.sub(r"\s+#.*$", "", src_raw).strip()
+        src_clean = re.sub(r"\s*\(v6\)\s*", "", src_no_comment).strip()
         source = "Anywhere" if src_clean.lower() == "anywhere" else src_clean
         ip_ver = "IPv6" if is_v6 else "IPv4"
 

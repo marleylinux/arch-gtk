@@ -163,11 +163,21 @@ def _build_color_palette_row() -> Gtk.Box:
 
 
 def prevent_scroll_hijack(scale: Gtk.Scale) -> None:
-    """Keep mouse-wheel scrolling on pages from accidentally changing slider values."""
-    ctrl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES)
-    ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    ctrl.connect("scroll", lambda *_args: True)
-    scale.add_controller(ctrl)
+    """Disable Gtk.Scale wheel scrolling so page scrolling passes cleanly to Gtk.ScrolledWindow."""
+    disabled = False
+    controllers = scale.observe_controllers()
+    if controllers is not None:
+        for i in range(controllers.get_n_items()):
+            ctrl = controllers.get_item(i)
+            if isinstance(ctrl, Gtk.EventControllerScroll):
+                ctrl.set_propagation_phase(Gtk.PropagationPhase.NONE)
+                disabled = True
+        del controllers
+    if not disabled:
+        ctrl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES)
+        ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        ctrl.connect("scroll", lambda *_args: True)
+        scale.add_controller(ctrl)
 
 
 def append_de_notice_if_needed(container: Gtk.Box, area: str = "These settings") -> None:

@@ -274,7 +274,13 @@ class PowerPageController:
         if batteries:
             b0 = batteries[0]
             pct = f"{b0['capacity']}%" if b0["capacity"] is not None else ""
-            self.status_pill.set_label(f"● Battery {pct}".strip())
+            b_status = (b0.get("status") or "").strip().lower()
+            if b_status == "charging":
+                self.status_pill.set_label(f"● Charging {pct}".strip())
+            elif b_status in ("full", "not charging"):
+                self.status_pill.set_label(f"● AC Power ({pct})" if pct else "● AC Power")
+            else:
+                self.status_pill.set_label(f"● Battery {pct}".strip())
         else:
             self.status_pill.set_label("● AC Power")
 

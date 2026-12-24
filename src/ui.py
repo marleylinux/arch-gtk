@@ -550,6 +550,8 @@ def build_main_window(app) -> Adw.ApplicationWindow:
             app.bluetooth_controller.on_tab_left()
         if old == "audio" and name != "audio" and getattr(app, "audio_controller", None):
             app.audio_controller.on_tab_left()
+        if old == "datetime" and name != "datetime" and getattr(app, "datetime_controller", None):
+            app.datetime_controller.on_tab_left()
 
         if name in ("dashboard", "overview") and old not in (None, name):
             if getattr(app, "prev_total", 0.0) > 0.0:
@@ -577,7 +579,7 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         elif name == "apps" and getattr(app, "apps_controller", None):
             app.apps_controller.refresh_async()
         elif name == "datetime" and getattr(app, "datetime_controller", None):
-            app.datetime_controller.refresh_async()
+            app.datetime_controller.on_tab_entered()
         elif name == "firewall" and getattr(app, "firewall_controller", None):
             app.firewall_controller.refresh_async()
         elif name == "services" and getattr(app, "services_controller", None):

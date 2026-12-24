@@ -300,9 +300,11 @@ def empty_trash() -> tuple[bool, str]:
     errors: list[str] = []
     for sub in ("files", "info"):
         sub_dir = os.path.join(trash_root, sub)
-        if not os.path.isdir(sub_dir):
+        if os.path.islink(sub_dir) or not os.path.isdir(sub_dir):
             continue
         sub_real = os.path.realpath(sub_dir)
+        if not (sub_real == trash_root or sub_real.startswith(trash_root + os.sep)):
+            continue
 
         def _on_rm_error(func, path, _exc):
             # Only chmod parent dir / non-symlink path strictly inside this Trash subdirectory

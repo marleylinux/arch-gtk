@@ -350,6 +350,7 @@ class InputPageController:
             self.stack.set_visible_child_name("unavailable")
             return False
 
+        prev_target = self._draft.get("target_device", "") if self._target_initialized else None
         self.stack.set_visible_child_name("ready")
         self._draft = dict(state.get("settings") or input_backend.DEFAULT_INPUT)
 
@@ -374,7 +375,6 @@ class InputPageController:
         if overrides:
             devs = [""] + [o["name"] for o in overrides]
             labels = ["All Mice (Global)"] + [f"{o['name']} (Config Override)" for o in overrides]
-            prev_target = self._draft.get("target_device", "") if self._target_initialized else None
             self._updating = True
             try:
                 if labels != self._target_labels:
@@ -387,8 +387,12 @@ class InputPageController:
                 if prev_target is not None and prev_target in devs:
                     chosen_idx = devs.index(prev_target)
                 else:
-                    # On initial load, pre select the first overridden mouse so speed changes apply immediately
-                    chosen_idx = 1
+                    # Only auto select a connected override; otherwise default to Global (0)
+                    connected_idx = next(
+                        (i + 1 for i, o in enumerate(overrides) if o.get("connected")),
+                        0,
+                    )
+                    chosen_idx = connected_idx
                 self._target_initialized = True
                 chosen_dev = devs[chosen_idx]
                 self._draft["target_device"] = chosen_dev
@@ -554,6 +558,7 @@ class InputPageController:
         self.btn_apply.set_sensitive(True)
         if ok and applied_cfg:
             target = applied_cfg.get("target_device", "")
+            mouse_keys = {"sensitivity", "accel_profile", "natural_scroll", "left_handed", "target_device"}
             if target:
                 for ov in (self._state.get("device_overrides") or []):
                     if ov.get("name") == target:
@@ -561,7 +566,11 @@ class InputPageController:
                         ov["accel_profile"] = applied_cfg.get("accel_profile", "adaptive")
                         ov["natural_scroll"] = bool(applied_cfg.get("natural_scroll", False))
                         ov["left_handed"] = bool(applied_cfg.get("left_handed", False))
-            if isinstance(self._state.get("settings"), dict):
+                if isinstance(self._state.get("settings"), dict):
+                    for k, v in applied_cfg.items():
+                        if k not in mouse_keys:
+                            self._state["settings"][k] = v
+            elif isinstance(self._state.get("settings"), dict):
                 self._state["settings"].update(applied_cfg)
         self.app._show_toast(msg if ok else f"Failed to apply: {msg}")
         return False

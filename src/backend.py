@@ -549,13 +549,16 @@ def get_battery_info() -> tuple[int | None, str]:
                     cap_path = f"{power_path}/{supply}/capacity"
                     stat_path = f"{power_path}/{supply}/status"
                     if os.path.exists(cap_path):
-                        with open(cap_path, "r") as f:
-                            cap = int(f.read().strip())
-                        status = "Unknown"
-                        if os.path.exists(stat_path):
-                            with open(stat_path, "r") as f:
-                                status = f.read().strip()
-                        return cap, status
+                        try:
+                            with open(cap_path, "r") as f:
+                                cap = int(f.read().strip())
+                            status = "Unknown"
+                            if os.path.exists(stat_path):
+                                with open(stat_path, "r") as f:
+                                    status = f.read().strip()
+                            return cap, status
+                        except Exception:
+                            continue
         except Exception:
             pass
     return None, "No Battery"
@@ -598,8 +601,11 @@ def get_cpu_temp() -> float | None:
                 name_path = f"{base}/name"
                 if not os.path.exists(name_path):
                     continue
-                with open(name_path, "r") as f:
-                    name = f.read().strip()
+                try:
+                    with open(name_path, "r") as f:
+                        name = f.read().strip()
+                except Exception:
+                    continue
                 prio = driver_priority.get(name)
                 if prio is None or prio >= best_prio:
                     continue
@@ -838,10 +844,9 @@ def get_all_system_stats() -> dict:
     de, wm = get_de_wm()
     cpu = get_cpu_info()
     gpus = get_gpus()
-    used_mem, total_mem, mem_pct = get_memory_info()
+    (used_mem, total_mem, mem_pct), (swap_used, swap_total, swap_pct) = get_memory_and_swap_info()
     used_disk, total_disk, disk_pct = get_disk_info()
     bat_pct, bat_status = get_battery_info()
-    swap_used, swap_total, swap_pct = get_swap_info()
     gov, driver = get_cpu_governor_driver()
     disks = get_disk_models()
     net_iface, net_rx, net_tx = get_network_io()

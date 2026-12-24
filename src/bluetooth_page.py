@@ -664,14 +664,22 @@ class BluetoothPageController:
             callback(False)
             return False
         self.dismiss_pairing_dialog()
-        code = f"{passkey:06d}"
-        pretty = f"{code[:3]} {code[3:]}"
-        dialog = Adw.AlertDialog.new(
-            f"Pair with {dev_name}?",
-            f"Confirm that this passkey matches the one shown on {dev_name}:\n\n{pretty}",
-        )
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("confirm", "Confirm")
+        if passkey < 0:
+            dialog = Adw.AlertDialog.new(
+                f"Allow {dev_name}?",
+                f"{dev_name} is requesting permission to pair or connect to this device.",
+            )
+            dialog.add_response("cancel", "Reject")
+            dialog.add_response("confirm", "Allow")
+        else:
+            code = f"{passkey:06d}"
+            pretty = f"{code[:3]} {code[3:]}"
+            dialog = Adw.AlertDialog.new(
+                f"Pair with {dev_name}?",
+                f"Confirm that this passkey matches the one shown on {dev_name}:\n\n{pretty}",
+            )
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("confirm", "Confirm")
         dialog.set_default_response("confirm")
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("confirm", Adw.ResponseAppearance.SUGGESTED)

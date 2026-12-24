@@ -358,7 +358,6 @@ class FirewallPageController:
         backend = self._state.get("backend")
         if not backend:
             return
-        self._unlocked_ufw_rules = None
         self._set_busy(True)
 
         def worker():
@@ -427,7 +426,6 @@ class FirewallPageController:
                 return
 
             submitted["done"] = True
-            self._unlocked_ufw_rules = None
             self._set_busy(True)
 
             def worker():
@@ -470,7 +468,6 @@ class FirewallPageController:
         def on_response(_d, response):
             if response != "delete" or self._busy:
                 return
-            self._unlocked_ufw_rules = None
             self._set_busy(True)
 
             def worker():
@@ -485,6 +482,8 @@ class FirewallPageController:
 
     def _on_action_done(self, ok_msg: str, ok: bool, err: str, state: dict) -> bool:
         self._set_busy(False)
+        if ok:
+            self._unlocked_ufw_rules = None
         self.app._show_toast(ok_msg if ok else (err or "Firewall update failed"))
         self._apply_state(state)
         return False
