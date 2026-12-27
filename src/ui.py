@@ -601,6 +601,8 @@ def build_main_window(app) -> Adw.ApplicationWindow:
                 app._on_telemetry_tick(force=True)
             elif cur == "audio" and getattr(app, "audio_controller", None):
                 app.audio_controller.on_tab_entered()
+            elif cur == "wifi" and getattr(app, "wifi_controller", None):
+                app.wifi_controller.refresh_async(rescan=False)
             elif cur == "bluetooth" and getattr(app, "bluetooth_controller", None):
                 app.bluetooth_controller.on_tab_entered()
             elif cur == "datetime" and getattr(app, "datetime_controller", None):

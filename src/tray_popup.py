@@ -294,8 +294,9 @@ class QuickTrayPopup:
                 max_vol = 150 if allow_overamp else 100
                 self.vol_adj.set_upper(max_vol)
                 vol = int(aud.get("sink_volume", 50))
-                self.vol_scale.set_value(max(0, min(max_vol, vol)))
-                self.vol_lbl.set_text("Muted" if self._sink_muted else f"{vol}%")
+                if self._vol_timer is None:
+                    self.vol_scale.set_value(max(0, min(max_vol, vol)))
+                    self.vol_lbl.set_text("Muted" if self._sink_muted else f"{vol}%")
                 self.btn_mute_out.set_icon_name(
                     "audio-volume-muted-symbolic" if self._sink_muted else "audio-volume-high-symbolic"
                 )
@@ -311,7 +312,7 @@ class QuickTrayPopup:
                 self.audio_card.set_visible(False)
 
             # Night Light & VPN toggles
-            nl = data.get("night_light") or {}
+            nl = (data.get("night_light") or {}) if _in_panel("night_light") else {}
             nl_avail = bool(nl.get("available"))
             self.btn_nl.set_visible(nl_avail)
             if nl_avail:

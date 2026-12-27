@@ -1,6 +1,6 @@
 # Maintainer: Marley <warburtonmarley@proton.me>
 pkgname=arch-gtk
-pkgver=1.0.5
+pkgver=1.0.6
 pkgrel=1
 pkgdesc="A clean GTK4/Libadwaita system settings and telemetry app for Arch Linux."
 arch=('any')
@@ -10,8 +10,12 @@ depends=('python>=3.11' 'python-gobject' 'gtk4>=4.16' 'libadwaita>=1.6' 'libpuls
 optdepends=(
   'networkmanager: Internet tab (Ethernet, Wi-Fi, DNS, VPN)'
   'bluez: Bluetooth tab'
+  'polkit: Privileged actions via pkexec (firewall, services, hostname/shell, SSD TRIM, pacman maintenance, Tailscale)'
   'wlr-randr: Displays tab on wlroots WMs like River/labwc/Wayfire (not needed on Hyprland/Sway/Niri)'
   'xorg-xrandr: Displays tab on X11 sessions (only needed on X11)'
+  'xorg-xinput: Mouse & touchpad settings on X11 sessions (only needed on X11)'
+  'xorg-xset: Keyboard repeat rate on X11 sessions (only needed on X11)'
+  'xorg-setxkbmap: Keyboard layout on X11 sessions (only needed on X11)'
   'swaybg: Wallpaper tab on Wayland WMs (only one needed: swaybg, hyprpaper, awww, swww, or feh; Sway output bg also uses swaybg)'
   'power-profiles-daemon: Power profiles on the Power tab (only one needed: power-profiles-daemon or tuned)'
   'udisks2: Safe USB drive mount and eject on the Storage tab'

@@ -61,7 +61,8 @@ Required:
 
 Optional (only install what you actually use, the app will offer to install anything missing):
 - `networkmanager` (Internet tab)
-- `bluez` + `bluez-utils` (Bluetooth tab)
+- `bluez` (Bluetooth tab)
+- `polkit` (`pkexec` for privileged actions like firewall rules, systemd services, hostname/shell, SSD TRIM, mirrorlist/cache/orphan cleanup, and Tailscale)
 - `ufw` or `firewalld` (Firewall tab)
 - `wlr-randr` or `xorg-xrandr` (Displays on wlroots WMs or X11, not needed on Hyprland, Sway, or Niri)
 - `xorg-xinput`, `xorg-xset`, `xorg-setxkbmap` (Mouse & Keyboard on X11 only)

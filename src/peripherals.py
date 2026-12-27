@@ -437,7 +437,18 @@ def get_recommendations_for_tab(tab: str, usb_devices: list[dict] | None = None)
     return recs
 
 
-def get_input_batteries() -> list[dict]:
+def read_upower_dump() -> str:
+    """Run `upower -d` once and return stdout (or empty string if unavailable/failed)."""
+    if not shutil.which("upower"):
+        return ""
+    try:
+        res = subprocess.run(["upower", "-d"], capture_output=True, text=True, timeout=2.0)
+        return res.stdout if res.returncode == 0 and res.stdout else ""
+    except Exception:
+        return ""
+
+
+def get_input_batteries(upower_output: str | None = None) -> list[dict]:
     """Read connected wireless mouse and keyboard battery levels.
 
     Sources:
@@ -490,47 +501,43 @@ def get_input_batteries() -> list[dict]:
         pass
 
     # 2. UPower (Logitech Unifying/Bolt/Lightspeed, Bluetooth mice & keyboards, kernel HID)
-    if shutil.which("upower"):
-        try:
-            res = subprocess.run(["upower", "-d"], capture_output=True, text=True, timeout=2.0)
-            if res.returncode == 0 and res.stdout:
-                for blk in ("\n" + res.stdout).split("\nDevice: ")[1:]:
-                    lines = blk.splitlines()
-                    dev_path = lines[0].strip().lower()
-                    kind = ""
-                    if "mouse" in dev_path:
+    upower_raw = read_upower_dump() if upower_output is None else upower_output
+    if upower_raw:
+        for blk in ("\n" + upower_raw).split("\nDevice: ")[1:]:
+            lines = blk.splitlines()
+            dev_path = lines[0].strip().lower()
+            kind = ""
+            if "mouse" in dev_path:
+                kind = "mouse"
+            elif "keyboard" in dev_path:
+                kind = "keyboard"
+            model = ""
+            pct: int | None = None
+            state = ""
+            for line in lines[1:]:
+                s = line.strip()
+                if s.startswith("model:"):
+                    model = s.split(":", 1)[1].strip()
+                elif s.startswith("percentage:"):
+                    m = re.search(r"(\d+)", s)
+                    if m:
+                        pct = max(0, min(100, int(m.group(1))))
+                elif s.startswith("state:"):
+                    state = s.split(":", 1)[1].strip().lower()
+                elif not kind and s.startswith("icon-name:"):
+                    low = s.lower()
+                    if "mouse" in low:
                         kind = "mouse"
-                    elif "keyboard" in dev_path:
+                    elif "keyboard" in low:
                         kind = "keyboard"
-                    model = ""
-                    pct: int | None = None
-                    state = ""
-                    for line in lines[1:]:
-                        s = line.strip()
-                        if s.startswith("model:"):
-                            model = s.split(":", 1)[1].strip()
-                        elif s.startswith("percentage:"):
-                            m = re.search(r"(\d+)", s)
-                            if m:
-                                pct = max(0, min(100, int(m.group(1))))
-                        elif s.startswith("state:"):
-                            state = s.split(":", 1)[1].strip().lower()
-                        elif not kind and s.startswith("icon-name:"):
-                            low = s.lower()
-                            if "mouse" in low:
-                                kind = "mouse"
-                            elif "keyboard" in low:
-                                kind = "keyboard"
-                    if not kind and model:
-                        ml = model.lower()
-                        if any(k in ml for k in ("mouse", "superlight", "deathadder", "viper", "basilisk", "mx master", "mx anywhere", "sabre", "aerox", "rival")):
-                            kind = "mouse"
-                        elif any(k in ml for k in ("keyboard", "mx keys", "keychron", "k65", "k70", "g915", "apex")):
-                            kind = "keyboard"
-                    if kind:
-                        _add(kind, model, pct, state == "charging")
-        except Exception:
-            pass
+            if not kind and model:
+                ml = model.lower()
+                if any(k in ml for k in ("mouse", "superlight", "deathadder", "viper", "basilisk", "mx master", "mx anywhere", "sabre", "aerox", "rival")):
+                    kind = "mouse"
+                elif any(k in ml for k in ("keyboard", "mx keys", "keychron", "k65", "k70", "g915", "apex")):
+                    kind = "keyboard"
+            if kind:
+                _add(kind, model, pct, state == "charging")
 
     # 3. Direct sysfs power_supply fallback (hidpp_battery_* / Device-scoped HID batteries)
     ps_root = "/sys/class/power_supply"

@@ -39,6 +39,7 @@ TRAY_ITEM_DEFS: list[tuple[str, str, str, str]] = [
     ("ram_telemetry", "RAM Usage", "System memory usage percentage and GiB", "drive-harddisk-symbolic"),
     ("disk_usage", "Disk Space (/)", "Root drive capacity percentage", "drive-harddisk-solidstate-symbolic"),
     ("power_profile", "Power Profile", "Current power profile with quick switching", "power-profile-balanced-symbolic"),
+    ("night_light", "Night Light", "Blue light filter toggle and color temperature", "night-light-symbolic"),
     ("vpn_status", "VPN Status", "Active NetworkManager VPN connection and quick toggle", "network-vpn-symbolic"),
     ("audio_mute", "Audio & Mic Mute", "Quick mute controls for default output and microphone", "audio-volume-high-symbolic"),
     ("arch_updates", "Pending Arch Updates", "Official pacman updates count (checked every 30 min)", "software-update-available-symbolic"),
@@ -641,6 +642,8 @@ class TrayManager:
         self._poll_timer_id: int | None = None
         self._polling = False
         self._pending_poll = False
+        self._audio_refreshing = False
+        self._audio_refresh_pending = False
         self._active = False
         self._held = False
 
@@ -760,6 +763,64 @@ class TrayManager:
         self._trigger_poll()
         return True
 
+    @staticmethod
+    def _collect_audio_snapshot() -> dict | None:
+        ast = audio.get_audio_state()
+        if not ast.get("available"):
+            return None
+        def_sink = next((s for s in (ast.get("sinks") or []) if s.get("name") == ast.get("default_sink")), None)
+        def_src = next((s for s in (ast.get("sources") or []) if s.get("name") == ast.get("default_source")), None)
+        return {
+            "available": True,
+            "sink_name": def_sink["name"] if def_sink else "",
+            "sink_desc": def_sink.get("description", "Output") if def_sink else "Output",
+            "sink_volume": int(def_sink.get("volume", 50)) if def_sink else 50,
+            "sink_muted": bool(def_sink.get("mute", False)) if def_sink else False,
+            "source_name": def_src["name"] if def_src else "",
+            "source_muted": bool(def_src.get("mute", False)) if def_src else False,
+        }
+
+    def on_audio_event(self) -> None:
+        """Lightweight audio refresh for an open Quick Panel or solo volume badge."""
+        if not self._active:
+            return
+        popup_open = bool(self._quick_popup and self._quick_popup.win and self._quick_popup.win.get_visible())
+        audio_mode = self._get_item_mode("audio_mute")
+        if not ((popup_open and audio_mode == "menu") or audio_mode == "solo"):
+            return
+        if self._audio_refreshing:
+            self._audio_refresh_pending = True
+            return
+        self._audio_refreshing = True
+        self._audio_refresh_pending = False
+
+        def worker():
+            try:
+                aud = self._collect_audio_snapshot()
+            except Exception as e:
+                log.debug("Tray quick audio refresh failed: %s", e)
+                aud = None
+            GLib.idle_add(self._on_audio_refresh_done, aud)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_audio_refresh_done(self, aud: dict | None) -> bool:
+        self._audio_refreshing = False
+        if not self._active:
+            self._audio_refresh_pending = False
+            return False
+        if aud is not None:
+            self._last_data["audio"] = aud
+        else:
+            self._last_data.pop("audio", None)
+        self._apply_snapshot(self._last_data)
+        if self._quick_popup and self._quick_popup.win and self._quick_popup.win.get_visible():
+            self._quick_popup.update_data(self._last_data)
+        if self._audio_refresh_pending:
+            self._audio_refresh_pending = False
+            self.on_audio_event()
+        return False
+
     def _trigger_poll(self) -> None:
         if not self._active:
             return
@@ -776,10 +837,13 @@ class TrayManager:
         def worker():
             data: dict = {}
             try:
-                if modes["headset_battery"] != "off" or popup_open or low_bat_alerts:
-                    data["headsets"] = audio.get_headset_battery()
-                if modes["kbm_battery"] != "off" or popup_open or low_bat_alerts:
-                    data["kbm"] = peripherals.get_input_batteries()
+                need_hs = modes["headset_battery"] != "off" or popup_open or low_bat_alerts
+                need_kbm = modes["kbm_battery"] != "off" or popup_open or low_bat_alerts
+                upower_dump = peripherals.read_upower_dump() if (need_hs and need_kbm) else None
+                if need_hs:
+                    data["headsets"] = audio.get_headset_battery(upower_output=upower_dump)
+                if need_kbm:
+                    data["kbm"] = peripherals.get_input_batteries(upower_output=upower_dump)
                 if modes["cpu_telemetry"] != "off" or popup_open:
                     data["cpu_temp"] = backend.get_cpu_temp()
                     idle, total = backend.get_live_cpu_utilization()
@@ -806,19 +870,9 @@ class TrayManager:
                     ws = wifi.get_wifi_state(rescan=False)
                     data["vpns"] = ws.get("vpn_connections") or []
                 if modes["audio_mute"] != "off" or popup_open:
-                    ast = audio.get_audio_state()
-                    if ast.get("available"):
-                        def_sink = next((s for s in (ast.get("sinks") or []) if s.get("name") == ast.get("default_sink")), None)
-                        def_src = next((s for s in (ast.get("sources") or []) if s.get("name") == ast.get("default_source")), None)
-                        data["audio"] = {
-                            "available": True,
-                            "sink_name": def_sink["name"] if def_sink else "",
-                            "sink_desc": def_sink.get("description", "Output") if def_sink else "Output",
-                            "sink_volume": int(def_sink.get("volume", 50)) if def_sink else 50,
-                            "sink_muted": bool(def_sink.get("mute", False)) if def_sink else False,
-                            "source_name": def_src["name"] if def_src else "",
-                            "source_muted": bool(def_src.get("mute", False)) if def_src else False,
-                        }
+                    aud = self._collect_audio_snapshot()
+                    if aud is not None:
+                        data["audio"] = aud
                 if modes["arch_updates"] != "off":
                     now = time.monotonic()
                     if self._cached_updates_count is None or (now - self._last_updates_ts) >= 1800.0:
@@ -829,7 +883,8 @@ class TrayManager:
                     data["arch_updates"] = self._cached_updates_count
                 if modes["reboot_updates"] != "off" or popup_open:
                     data["reboot"] = backend.get_reboot_required()
-                data["night_light"] = displays.get_night_light_info()
+                if modes["night_light"] != "off":
+                    data["night_light"] = displays.get_night_light_info()
             except Exception as e:
                 log.debug("Tray background poll failed: %s", e)
             GLib.idle_add(self._on_poll_done, data)
@@ -1006,6 +1061,11 @@ class TrayManager:
             if ram and ram[1] > 0:
                 tip_lines.append(f"RAM: {ram[0]:.1f}/{ram[1]:.0f} GiB ({ram[2]:.0f}%)")
 
+        if self._get_item_mode("night_light") == "menu":
+            nl = data.get("night_light") or {}
+            if nl.get("available") and nl.get("active"):
+                tip_lines.append(f"Night Light: {nl.get('temperature', 4500)}K")
+
         if self._get_item_mode("reboot_updates") == "menu":
             reb = data.get("reboot")
             if reb and reb[0]:
@@ -1170,6 +1230,21 @@ class TrayManager:
                     "pixmap": _render_badge_pixmap(short, col, sub_text="PWR"),
                     "tip_title": "Power Profile",
                     "tip_body": f"Active: {act.replace('-', ' ').title()}",
+                }
+
+        if self._get_item_mode("night_light") == "solo":
+            nl = data.get("night_light") or {}
+            if nl.get("available"):
+                nl_on = bool(nl.get("active"))
+                temp = nl.get("temperature", 4500)
+                col = (1.00, 0.72, 0.25) if nl_on else (0.55, 0.58, 0.64)
+                desired_solo["night_light"] = {
+                    "title": "Night Light",
+                    "tab": "displays",
+                    "icon": "night-light-symbolic",
+                    "pixmap": _render_badge_pixmap("ON" if nl_on else "OFF", col, sub_text="NL"),
+                    "tip_title": "Night Light",
+                    "tip_body": f"Active ({temp}K)" if nl_on else "Off",
                 }
 
         if self._get_item_mode("vpn_status") == "solo":

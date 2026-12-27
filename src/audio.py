@@ -790,24 +790,29 @@ def parse_headsetcontrol_json(raw: str) -> list[dict]:
     return results
 
 
-def _get_upower_headset_batteries() -> list[dict]:
+def _get_upower_headset_batteries(upower_output: str | None = None) -> list[dict]:
     """Read Bluetooth/HID headset & headphone batteries from UPower (D-Bus or upower CLI)."""
-    if not shutil.which("upower"):
-        return []
-    try:
-        res = subprocess.run(
-            ["upower", "-d"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
-        if res.returncode != 0 or not res.stdout:
+    raw = upower_output
+    if raw is None:
+        if not shutil.which("upower"):
             return []
-    except Exception:
+        try:
+            res = subprocess.run(
+                ["upower", "-d"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if res.returncode != 0 or not res.stdout:
+                return []
+            raw = res.stdout
+        except Exception:
+            return []
+    if not raw:
         return []
 
     results: list[dict] = []
-    blocks = ("\n" + res.stdout).split("\nDevice: ")
+    blocks = ("\n" + raw).split("\nDevice: ")
     for blk in blocks[1:]:
         lines = blk.splitlines()
         dev_path = lines[0].strip().lower()
@@ -888,7 +893,7 @@ def _get_openlinkhub_headset_batteries() -> list[dict]:
         return []
 
 
-def get_headset_battery() -> list[dict]:
+def get_headset_battery(upower_output: str | None = None) -> list[dict]:
     """Query connected wireless headset battery via OpenLinkHub, headsetcontrol, or UPower."""
     olh = _get_openlinkhub_headset_batteries()
     if olh:
@@ -909,4 +914,4 @@ def get_headset_battery() -> list[dict]:
         except Exception:
             pass
 
-    return _get_upower_headset_batteries()
+    return _get_upower_headset_batteries(upower_output=upower_output)

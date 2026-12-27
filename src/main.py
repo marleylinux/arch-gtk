@@ -218,12 +218,16 @@ class ArchGtkApp(Adw.Application):
             self.audio_monitor.start()
 
     def _on_audio_event(self) -> bool:
+        win_visible = bool(self.win is not None and self.win.get_visible())
         if (
-            self.audio_controller
+            win_visible
+            and self.audio_controller
             and hasattr(self, "view_stack")
             and self.view_stack.get_visible_child_name() == "audio"
         ):
             self.audio_controller.refresh_async()
+        if self.tray_manager is not None:
+            self.tray_manager.on_audio_event()
         return False
 
     def _start_wifi_monitor(self) -> None:
@@ -235,8 +239,10 @@ class ArchGtkApp(Adw.Application):
             self.wifi_monitor.start()
 
     def _on_wifi_event(self) -> bool:
+        win_visible = bool(self.win is not None and self.win.get_visible())
         if (
-            self.wifi_controller
+            win_visible
+            and self.wifi_controller
             and hasattr(self, "view_stack")
             and self.view_stack.get_visible_child_name() == "wifi"
         ):
@@ -258,8 +264,10 @@ class ArchGtkApp(Adw.Application):
             self.bluetooth_monitor.start()
 
     def _on_bluetooth_event(self) -> bool:
+        win_visible = bool(self.win is not None and self.win.get_visible())
         if (
-            self.bluetooth_controller
+            win_visible
+            and self.bluetooth_controller
             and hasattr(self, "view_stack")
             and self.view_stack.get_visible_child_name() == "bluetooth"
         ):

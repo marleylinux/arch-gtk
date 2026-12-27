@@ -4,7 +4,7 @@ import threading
 
 APP_ID = "com.marley.arch-gtk"
 APP_NAME = "arch-gtk"
-APP_VER = "1.0.5"
+APP_VER = "1.0.6"
 REPO_URL = "https://github.com/marleylinux/arch-gtk"
 ISSUE_URL = f"{REPO_URL}/issues"
 
@@ -202,6 +202,7 @@ DEFAULT_TRAY_ITEMS: dict[str, str] = {
     "ram_telemetry": "menu",
     "disk_usage": "off",
     "power_profile": "off",
+    "night_light": "menu",
     "vpn_status": "off",
     "audio_mute": "menu",
     "arch_updates": "off",

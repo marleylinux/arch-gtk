@@ -1,9 +1,10 @@
 """Reusable UI components for arch-gtk."""
-import subprocess
+import threading
 
-from gi.repository import Adw, Gtk, Pango
+from gi.repository import Adw, GLib, Gtk, Pango
 
 import pkg_install
+import power
 from constants import detect_full_de_settings
 
 
@@ -319,11 +320,12 @@ def _build_reboot_banner(app) -> Gtk.Box:
 
         def _on_resp(_d, resp):
             if resp == "reboot":
-                try:
-                    subprocess.Popen(["systemctl", "reboot"])
-                except Exception as e:
-                    if hasattr(app, "_show_toast"):
-                        app._show_toast(f"Failed to reboot: {e}")
+                def worker():
+                    ok, err = power.run_power_action("reboot")
+                    if not ok and hasattr(app, "_show_toast"):
+                        GLib.idle_add(app._show_toast, f"Failed to reboot: {err}")
+
+                threading.Thread(target=worker, daemon=True).start()
 
         dlg.connect("response", _on_resp)
         dlg.present(getattr(app, "win", None))

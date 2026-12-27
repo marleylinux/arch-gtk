@@ -49,7 +49,7 @@ class BluetoothPageController:
         self.btn_install_bt = pkg_install.make_install_button(
             self.app,
             "Install & Enable BlueZ",
-            ["bluez", "bluez-utils"],
+            ["bluez"],
             enable_service="bluetooth",
             suggested=True,
         )

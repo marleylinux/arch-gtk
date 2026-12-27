@@ -1412,7 +1412,7 @@ def set_night_light(enabled: bool, temperature: int = 4500, backend: str | None 
             if ok:
                 return True, ""
             # Fallback if running older hyprsunset without IPC socket
-            subprocess.run(["pkill", "-x", "hyprsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["pkill", "-u", str(os.getuid()), "-x", "hyprsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(0.1)
             try:
                 subprocess.Popen(
@@ -1428,11 +1428,11 @@ def set_night_light(enabled: bool, temperature: int = 4500, backend: str | None 
             if running:
                 ok, _ = _run_cmd(["hyprctl", "hyprsunset", "identity"], timeout=3.0)
                 if not ok:
-                    subprocess.run(["pkill", "-x", "hyprsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(["pkill", "-u", str(os.getuid()), "-x", "hyprsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True, ""
 
     if backend == "wlsunset":
-        subprocess.run(["pkill", "-x", "wlsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["pkill", "-u", str(os.getuid()), "-x", "wlsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not enabled:
             return True, ""
         time.sleep(0.1)
@@ -1450,7 +1450,7 @@ def set_night_light(enabled: bool, temperature: int = 4500, backend: str | None 
             return False, f"Failed to start wlsunset: {e}"
 
     if backend == "gammastep":
-        subprocess.run(["pkill", "-x", "gammastep"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["pkill", "-u", str(os.getuid()), "-x", "gammastep"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.1)
         if not enabled:
             _run_cmd(["gammastep", "-x"], timeout=3.0)
