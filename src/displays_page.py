@@ -34,6 +34,10 @@ class DisplaysPageController:
         self._backlight: dict | None = None
         self._brightness_timer: int | None = None
 
+        # Night Light state
+        self._night_light: dict = {}
+        self._nl_timer: int | None = None
+
         # Active revert confirmation countdown timer & unconfirmed rollback snapshot
         self._revert_timer_id: int | None = None
         self._pending_revert_monitors: list[dict] | None = None
@@ -334,11 +338,103 @@ class DisplaysPageController:
         self.brightness_section.append(br_card)
         main_box.append(self.brightness_section)
 
+        # ── Night Light / Color Temperature Section ────────────────────────────
+        self.nl_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.nl_section.append(_build_section_header("Night Light", "night-light-symbolic"))
+
+        # Installed backend card
+        self.nl_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.nl_card.add_css_class("audio-volume-card")
+        self.nl_card.set_visible(False)
+
+        nl_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        nl_icon_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        nl_icon_box.add_css_class("audio-app-icon-box")
+        nl_icon = Gtk.Image.new_from_icon_name("night-light-symbolic")
+        nl_icon.set_pixel_size(18)
+        nl_icon.set_hexpand(True)
+        nl_icon.set_halign(Gtk.Align.CENTER)
+        nl_icon_box.append(nl_icon)
+        nl_top.append(nl_icon_box)
+
+        nl_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        nl_txt.set_hexpand(True)
+        nl_title = Gtk.Label(label="Color Temperature")
+        nl_title.add_css_class("audio-device-title")
+        nl_title.set_halign(Gtk.Align.START)
+        nl_txt.append(nl_title)
+
+        self.nl_sub = Gtk.Label(label="Warm screen tint to reduce eye strain")
+        self.nl_sub.add_css_class("audio-device-subtitle")
+        self.nl_sub.set_halign(Gtk.Align.START)
+        nl_txt.append(self.nl_sub)
+        nl_top.append(nl_txt)
+
+        self.nl_badge = Gtk.Label(label="4500K")
+        self.nl_badge.add_css_class("audio-vol-badge")
+        self.nl_badge.set_valign(Gtk.Align.CENTER)
+        nl_top.append(self.nl_badge)
+
+        self.nl_switch = Gtk.Switch()
+        self.nl_switch.set_valign(Gtk.Align.CENTER)
+        self.nl_switch.connect("notify::active", self._on_night_light_toggled)
+        nl_top.append(self.nl_switch)
+        self.nl_card.append(nl_top)
+
+        nl_adj = Gtk.Adjustment(value=4500, lower=2500, upper=6500, step_increment=100, page_increment=500)
+        self.nl_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=nl_adj)
+        self.nl_scale.set_hexpand(True)
+        self.nl_scale.set_draw_value(False)
+        self.nl_scale.set_round_digits(0)
+        self.nl_scale.set_sensitive(False)
+        prevent_scroll_hijack(self.nl_scale)
+        self.nl_scale.connect("value-changed", self._on_night_light_temp_changed)
+        self.nl_card.append(self.nl_scale)
+
+        nl_marks = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        lbl_warm = Gtk.Label(label="Warmer (2500K)")
+        lbl_warm.add_css_class("audio-device-subtitle")
+        lbl_warm.set_halign(Gtk.Align.START)
+        lbl_warm.set_hexpand(True)
+        nl_marks.append(lbl_warm)
+        lbl_cool = Gtk.Label(label="Daylight (6500K)")
+        lbl_cool.add_css_class("audio-device-subtitle")
+        lbl_cool.set_halign(Gtk.Align.END)
+        nl_marks.append(lbl_cool)
+        self.nl_card.append(nl_marks)
+
+        self.nl_section.append(self.nl_card)
+
+        # Missing tool notice banner
+        self.nl_missing_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.nl_missing_banner.add_css_class("display-notice-banner")
+        self.nl_missing_banner.set_visible(False)
+
+        nl_warn_ic = Gtk.Image.new_from_icon_name("night-light-symbolic")
+        nl_warn_ic.set_pixel_size(20)
+        nl_warn_ic.set_valign(Gtk.Align.CENTER)
+        self.nl_missing_banner.append(nl_warn_ic)
+
+        self.nl_missing_lbl = Gtk.Label(label="Install a color temperature tool to enable Night Light.")
+        self.nl_missing_lbl.set_wrap(True)
+        self.nl_missing_lbl.set_xalign(0.0)
+        self.nl_missing_lbl.set_hexpand(True)
+        self.nl_missing_banner.append(self.nl_missing_lbl)
+
+        self.nl_install_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.nl_install_box.set_valign(Gtk.Align.CENTER)
+        self.nl_missing_banner.append(self.nl_install_box)
+
+        self.nl_section.append(self.nl_missing_banner)
+        main_box.append(self.nl_section)
+
         return scrolled
 
     # ── Async Loading ──────────────────────────────────────────────────────────
 
     def refresh_async(self) -> None:
+        if self._applying or self._pending_revert_monitors is not None:
+            return
         if self._refreshing:
             self._pending_refresh = True
             return
@@ -357,7 +453,11 @@ class DisplaysPageController:
                     backlight = displays.get_backlight_info()
                 except Exception:
                     backlight = None
-                GLib.idle_add(self._on_loaded, backend, ok, mons, err, backlight)
+                try:
+                    nl_info = displays.get_night_light_info()
+                except Exception:
+                    nl_info = {}
+                GLib.idle_add(self._on_loaded, backend, ok, mons, err, backlight, nl_info)
 
             threading.Thread(target=bl_worker, daemon=True).start()
             return
@@ -366,16 +466,26 @@ class DisplaysPageController:
             try:
                 ok, mons, err = backend.get_monitors()
                 backlight = displays.get_backlight_info()
+                nl_info = displays.get_night_light_info()
             except Exception as e:
-                ok, mons, err, backlight = False, [], str(e), None
-            GLib.idle_add(self._on_loaded, backend, ok, mons, err, backlight)
+                ok, mons, err, backlight, nl_info = False, [], str(e), None, {}
+            GLib.idle_add(self._on_loaded, backend, ok, mons, err, backlight, nl_info)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_loaded(self, backend, ok: bool, mons: list[dict], err: str, backlight: dict | None) -> bool:
+    def _on_loaded(
+        self,
+        backend,
+        ok: bool,
+        mons: list[dict],
+        err: str,
+        backlight: dict | None,
+        nl_info: dict | None = None,
+    ) -> bool:
         self._refreshing = False
         self.backend = backend
         self._backlight = backlight
+        self._night_light = nl_info or {}
 
         if not ok or not mons:
             is_managed_de = getattr(backend, "id", "") == "managed_de"
@@ -420,6 +530,7 @@ class DisplaysPageController:
         self.btn_reset.set_visible(backend.can_apply)
 
         self._sync_backlight_ui()
+        self._sync_night_light_ui()
         self._sync_all_ui()
         if getattr(self, "_pending_refresh", False):
             self.refresh_async()
@@ -438,6 +549,86 @@ class DisplaysPageController:
             self.brightness_section.set_visible(True)
         finally:
             self._updating = False
+
+    def _sync_night_light_ui(self) -> None:
+        info = self._night_light or {}
+        avail = bool(info.get("available"))
+        self._updating = True
+        try:
+            if avail:
+                backend = info.get("backend", "")
+                active = bool(info.get("active"))
+                saved_temp = int(self.app.ui_settings.get("night_light_temp", 4500))
+                temp = int(info.get("temperature", saved_temp)) if active else saved_temp
+                temp = max(2500, min(6500, temp))
+
+                self.nl_sub.set_text(f"Warm screen tint via {backend}")
+                self.nl_switch.set_active(active)
+                self.nl_scale.set_value(temp)
+                self.nl_scale.set_sensitive(active)
+                self.nl_badge.set_text(f"{temp}K" if active else "Off")
+                self.nl_card.set_visible(True)
+                self.nl_missing_banner.set_visible(False)
+            else:
+                rec_pkg = info.get("recommended_pkg") or "hyprsunset"
+                rec_name = info.get("recommended_name") or rec_pkg
+                self.nl_missing_lbl.set_text(
+                    f"Install {rec_name} to control Night Light / color temperature on this compositor."
+                )
+                while child := self.nl_install_box.get_first_child():
+                    self.nl_install_box.remove(child)
+                btn = pkg_install.make_install_button(
+                    self.app,
+                    f"Install {rec_name}",
+                    [rec_pkg],
+                    suggested=False,
+                )
+                self.nl_install_box.append(btn)
+                self.nl_card.set_visible(False)
+                self.nl_missing_banner.set_visible(True)
+        finally:
+            self._updating = False
+
+    def _on_night_light_toggled(self, switch: Gtk.Switch, _pspec) -> None:
+        if self._updating:
+            return
+        if self._nl_timer is not None:
+            GLib.source_remove(self._nl_timer)
+            self._nl_timer = None
+        active = switch.get_active()
+        temp = int(round(self.nl_scale.get_value() / 100.0) * 100)
+        self.nl_scale.set_sensitive(active)
+        self.nl_badge.set_text(f"{temp}K" if active else "Off")
+        self._apply_night_light_async(active, temp)
+
+    def _on_night_light_temp_changed(self, scale: Gtk.Scale) -> None:
+        if self._updating:
+            return
+        temp = max(2500, min(6500, int(round(scale.get_value() / 100.0) * 100)))
+        self.nl_badge.set_text(f"{temp}K" if self.nl_switch.get_active() else "Off")
+        self.app.ui_settings["night_light_temp"] = temp
+        self.app._save_ui_settings()
+        if not self.nl_switch.get_active():
+            return
+        if self._nl_timer is not None:
+            GLib.source_remove(self._nl_timer)
+        self._nl_timer = GLib.timeout_add(120, self._flush_night_light_temp, temp)
+
+    def _flush_night_light_temp(self, temp: int) -> bool:
+        self._nl_timer = None
+        if self.nl_switch.get_active():
+            self._apply_night_light_async(True, temp)
+        return False
+
+    def _apply_night_light_async(self, enabled: bool, temp: int) -> None:
+        backend = (self._night_light or {}).get("backend")
+
+        def worker():
+            ok, err = displays.set_night_light(enabled, temp, backend=backend)
+            if not ok and err:
+                GLib.idle_add(self.app._show_toast, f"Night Light error: {err}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _selected_monitor(self) -> dict | None:
         for m in self._draft_monitors:
@@ -1170,6 +1361,12 @@ class DisplaysPageController:
         self._brightness_timer = GLib.timeout_add(45, fire)
 
     def cleanup(self) -> None:
+        if self._nl_timer is not None:
+            GLib.source_remove(self._nl_timer)
+            self._nl_timer = None
+        if self._brightness_timer is not None:
+            GLib.source_remove(self._brightness_timer)
+            self._brightness_timer = None
         self._cancel_revert_timer()
         # If a revert thread is already mid-flight (e.g. window closed during countdown), wait for it
         rev_t = getattr(self, "_revert_thread", None)

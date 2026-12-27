@@ -535,9 +535,14 @@ class BluetoothPageController:
 
         def worker():
             if currently_scanning:
+                self._discovering_path = ""
                 ok, err = bluetooth.stop_discovery(path)
             else:
+                self._discovering_path = path
                 ok, err = bluetooth.start_discovery(path)
+                if ok and not self._is_visible_tab:
+                    self._discovering_path = ""
+                    bluetooth.stop_discovery(path)
             state = bluetooth.get_bluetooth_state(show_unnamed=self._show_unnamed)
             GLib.idle_add(self._on_scan_toggle_done, ok, err, state)
 

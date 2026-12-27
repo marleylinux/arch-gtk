@@ -124,6 +124,13 @@ class InputPageController:
         hero_center.set_center_widget(hero_mid)
         main_box.append(hero_center)
 
+        # Wireless Mouse & Keyboard battery strip (auto-hidden when none detected)
+        self.kbm_battery_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.kbm_battery_box.set_halign(Gtk.Align.CENTER)
+        self.kbm_battery_box.set_margin_bottom(12)
+        self.kbm_battery_box.set_visible(False)
+        main_box.append(self.kbm_battery_box)
+
         # Notice banner (optional)
         self.notice_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.notice_banner.add_css_class("display-notice-banner")
@@ -325,13 +332,19 @@ class InputPageController:
             try:
                 state = input_backend.get_input_state()
                 recs = peripherals.get_recommendations_for_tab("input")
+                batteries = peripherals.get_input_batteries()
             except Exception as e:
-                state, recs = {"available": False, "backend": "unsupported", "note": str(e)}, []
-            GLib.idle_add(self._apply_state, state, recs)
+                state, recs, batteries = {"available": False, "backend": "unsupported", "note": str(e)}, [], []
+            GLib.idle_add(self._apply_state, state, recs, batteries)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict, recs: list[dict] | None = None) -> bool:
+    def _apply_state(
+        self,
+        state: dict,
+        recs: list[dict] | None = None,
+        batteries: list[dict] | None = None,
+    ) -> bool:
         self._refreshing = False
         self._state = state
 
@@ -355,6 +368,7 @@ class InputPageController:
         self._draft = dict(state.get("settings") or input_backend.DEFAULT_INPUT)
 
         self.hero_badge.set_label(state.get("backend_label", "Input"))
+        self._sync_kbm_batteries(batteries or [])
         note = state.get("note", "")
         if note:
             self.notice_lbl.set_label(note)
@@ -574,3 +588,52 @@ class InputPageController:
                 self._state["settings"].update(applied_cfg)
         self.app._show_toast(msg if ok else f"Failed to apply: {msg}")
         return False
+
+    def _sync_kbm_batteries(self, batteries: list[dict]) -> None:
+        while child := self.kbm_battery_box.get_first_child():
+            self.kbm_battery_box.remove(child)
+        if not batteries:
+            self.kbm_battery_box.set_visible(False)
+            return
+
+        for item in batteries:
+            kind = item.get("kind", "mouse")
+            dev = item.get("device") or ("Mouse" if kind == "mouse" else "Keyboard")
+            level = item.get("level")
+            charging = bool(item.get("charging"))
+
+            pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            pill.add_css_class("battery-pill")
+            if level is not None and level <= 20 and not charging:
+                pill.add_css_class("low")
+
+            dev_ic = Gtk.Image.new_from_icon_name(
+                "input-mouse-symbolic" if kind == "mouse" else "input-keyboard-symbolic"
+            )
+            dev_ic.set_pixel_size(14)
+            pill.append(dev_ic)
+
+            if charging:
+                bat_ic_name = "battery-full-charging-symbolic"
+                lvl_txt = f"{level}% Charging" if level is not None else "Charging"
+            elif level is not None:
+                if level <= 20:
+                    bat_ic_name = "battery-low-symbolic"
+                elif level <= 50:
+                    bat_ic_name = "battery-medium-symbolic"
+                else:
+                    bat_ic_name = "battery-good-symbolic"
+                lvl_txt = f"{level}%"
+            else:
+                continue
+
+            bat_ic = Gtk.Image.new_from_icon_name(bat_ic_name)
+            bat_ic.set_pixel_size(14)
+            pill.append(bat_ic)
+
+            lbl = Gtk.Label(label=f"{dev} · {lvl_txt}")
+            pill.append(lbl)
+            pill.set_tooltip_text(f"{dev}: {lvl_txt}")
+            self.kbm_battery_box.append(pill)
+
+        self.kbm_battery_box.set_visible(self.kbm_battery_box.get_first_child() is not None)

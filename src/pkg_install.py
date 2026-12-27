@@ -65,8 +65,13 @@ def launch_in_terminal(cmd_str: str) -> tuple[bool, str]:
     return False, f"No terminal emulator found. Run `{cmd_str}` manually."
 
 
-def build_install_command(packages: list[str], enable_service: str | None = None) -> tuple[bool, str]:
-    """Build a safe interactive package install command for Arch (with dnf/apt fallback)."""
+def build_install_command(
+    packages: list[str],
+    enable_service: str | None = None,
+    *,
+    aur: bool = False,
+) -> tuple[bool, str]:
+    """Build a safe interactive package install command for Arch (official or AUR, with dnf/apt fallback)."""
     clean_pkgs: list[str] = []
     for raw in packages:
         p = raw.strip()
@@ -77,7 +82,13 @@ def build_install_command(packages: list[str], enable_service: str | None = None
         return False, "Invalid package name"
 
     pkg_str = " ".join(clean_pkgs)
-    if shutil.which("pacman"):
+    if aur:
+        helper = next((h for h in ("yay", "paru") if shutil.which(h)), None)
+        if helper:
+            cmd = f"{helper} -S --needed {pkg_str}"
+        else:
+            return False, f"Install {pkg_str} from the AUR (using yay or paru)."
+    elif shutil.which("pacman"):
         cmd = f"sudo pacman -S --needed {pkg_str}"
     elif shutil.which("dnf"):
         cmd = f"sudo dnf install {pkg_str}"
@@ -94,9 +105,14 @@ def build_install_command(packages: list[str], enable_service: str | None = None
     return True, cmd
 
 
-def launch_package_install(packages: list[str], enable_service: str | None = None) -> tuple[bool, str]:
+def launch_package_install(
+    packages: list[str],
+    enable_service: str | None = None,
+    *,
+    aur: bool = False,
+) -> tuple[bool, str]:
     """Open the user's terminal interactively to install missing optional package(s)."""
-    ok, cmd = build_install_command(packages, enable_service=enable_service)
+    ok, cmd = build_install_command(packages, enable_service=enable_service, aur=aur)
     if not ok:
         return False, cmd
     return launch_in_terminal(cmd)
@@ -108,6 +124,7 @@ def make_install_button(
     packages: list[str],
     *,
     enable_service: str | None = None,
+    aur: bool = False,
     suggested: bool = True,
 ) -> Gtk.Button:
     """Create a clean pill button that launches an interactive terminal install for missing packages."""
@@ -120,12 +137,14 @@ def make_install_button(
     btn.add_css_class("pill")
     btn.set_valign(Gtk.Align.CENTER)
 
-    ok, cmd_preview = build_install_command(packages, enable_service=enable_service)
+    ok, cmd_preview = build_install_command(packages, enable_service=enable_service, aur=aur)
     if ok:
         btn.set_tooltip_text(f"Open terminal running `{cmd_preview}`")
+    else:
+        btn.set_tooltip_text(cmd_preview)
 
     def on_clicked(_b):
-        _ok, msg = launch_package_install(packages, enable_service=enable_service)
+        _ok, msg = launch_package_install(packages, enable_service=enable_service, aur=aur)
         app._show_toast(msg)
 
     btn.connect("clicked", on_clicked)

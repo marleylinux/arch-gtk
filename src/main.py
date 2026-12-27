@@ -8,16 +8,19 @@ import time
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk
 
+import appearance
 import audio
 import backend
 import bluetooth
 import styles
+import tray
 import ui as ui_module
 import wifi
 from constants import (
     APP_ID,
     APP_NAME,
     APP_VER,
+    DEFAULT_TRAY_ITEMS,
     ISSUE_URL,
     OVERVIEW_FIELDS,
     REPO_URL,
@@ -25,24 +28,27 @@ from constants import (
     atomic_write,
     make_default_ui_settings,
 )
-from pages import update_overview_logo
+from pages import _make_card_grid, update_overview_logo
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
 
 class ArchGtkApp(Adw.Application):
-    def __init__(self):
+    def __init__(self, start_minimized: bool = False):
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
+        self._start_minimized = start_minimized
         self.win: Adw.ApplicationWindow | None = None
+        self.tray_manager = tray.TrayManager(self)
         self.css_provider = Gtk.CssProvider()
         self.theme_css_provider = Gtk.CssProvider()
 
         self.current_stats: dict = {}
         self._refreshing = False
+        self._telemetry_busy = False
         self._resetting = False
         self._timer_id: int | None = None
         self._current_toast: Adw.Toast | None = None
@@ -93,6 +99,11 @@ class ArchGtkApp(Adw.Application):
                                 for sk, sv in v.items():
                                     if isinstance(sv, bool):
                                         self.ui_settings["show_items"][sk] = sv
+                        elif k == "tray_items":
+                            if isinstance(v, dict):
+                                for tk, tv in v.items():
+                                    if isinstance(tv, str) and tv in ("menu", "solo", "off"):
+                                        self.ui_settings.setdefault("tray_items", {})[tk] = tv
                         elif k == "refresh_interval":
                             if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
                                 self.ui_settings[k] = v
@@ -118,7 +129,16 @@ class ArchGtkApp(Adw.Application):
             self.win.present()
             return
 
-        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
+        sm = Adw.StyleManager.get_default()
+        scheme = appearance.get_preferred_color_scheme()
+        if scheme == "prefer-light":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+        elif scheme == "prefer-dark":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        elif scheme == "default":
+            sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
+        else:
+            sm.set_color_scheme(Adw.ColorScheme.PREFER_DARK)
 
         display = Gdk.Display.get_default()
         if display:
@@ -151,7 +171,10 @@ class ArchGtkApp(Adw.Application):
         GLib.set_prgname(APP_ID)
         GLib.set_application_name(APP_NAME)
 
-        self.win.present()
+        self.tray_manager.sync_from_settings()
+        if not (self._start_minimized and self.ui_settings.get("tray_enabled", False)):
+            self.win.present()
+        self._start_minimized = False
 
         # Start async hardware load and live subsystem monitors
         self._do_initial_load_async()
@@ -182,6 +205,8 @@ class ArchGtkApp(Adw.Application):
             self.displays_controller.cleanup()
         if self.datetime_controller is not None:
             self.datetime_controller.cleanup()
+        if self.tray_manager is not None:
+            self.tray_manager.stop()
         Adw.Application.do_shutdown(self)
 
     def _start_audio_monitor(self) -> None:
@@ -415,15 +440,69 @@ class ArchGtkApp(Adw.Application):
                 live_badge.add_css_class("off")
 
     def _on_telemetry_tick(self, force: bool = False) -> bool:
+        if not force and self.win is not None and not self.win.get_visible():
+            return True
         if not force and hasattr(self, "view_stack") and self.view_stack:
             visible = self.view_stack.get_visible_child_name()
             if visible not in ("dashboard", "overview"):
                 return True
+        if self._telemetry_busy:
+            return True
+        self._telemetry_busy = True
+
+        def worker():
+            try:
+                clocks = backend.get_live_cpu_clocks()
+                idle, total = backend.get_live_cpu_utilization()
+                temp = backend.get_cpu_temp()
+                mem_info, swap_info = backend.get_memory_and_swap_info()
+                disk_info = backend.get_disk_info()
+                bat_info = backend.get_battery_info()
+                uptime_str = backend.get_uptime_str()
+                net_io = backend.get_network_io()
+                load_avg = backend.get_load_average()
+                proc_count = backend.get_process_count()
+                gov_drv = backend.get_cpu_governor_driver()
+                gpu_info = backend.get_gpu_telemetry()
+                npu_info = backend.get_npu_telemetry()
+                reboot_info = backend.get_reboot_required()
+                snap = {
+                    "clocks": clocks,
+                    "idle": idle,
+                    "total": total,
+                    "temp": temp,
+                    "mem_info": mem_info,
+                    "swap_info": swap_info,
+                    "disk_info": disk_info,
+                    "bat_info": bat_info,
+                    "uptime_str": uptime_str,
+                    "net_io": net_io,
+                    "load_avg": load_avg,
+                    "proc_count": proc_count,
+                    "gov_drv": gov_drv,
+                    "gpu_info": gpu_info,
+                    "npu_info": npu_info,
+                    "reboot_info": reboot_info,
+                    "now": time.monotonic(),
+                }
+            except Exception as e:
+                log.warning("Telemetry tick collection failed: %s", e)
+                snap = None
+            GLib.idle_add(self._apply_telemetry_snapshot, snap)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _apply_telemetry_snapshot(self, snap: dict | None) -> bool:
+        self._telemetry_busy = False
+        if snap is None or self.win is None:
+            return False
         try:
-            clocks = backend.get_live_cpu_clocks()
+            clocks = snap["clocks"]
             avg_clock = sum(clocks) / len(clocks) / 1000.0 if clocks else None
 
-            idle, total = backend.get_live_cpu_utilization()
+            idle = snap["idle"]
+            total = snap["total"]
             cpu_util: float | None = None
             diff_total = total - self.prev_total
             if diff_total > 0.0:
@@ -432,17 +511,18 @@ class ArchGtkApp(Adw.Application):
             self.prev_idle = idle
             self.prev_total = total
 
-            temp = backend.get_cpu_temp()
-            (used_mem, total_mem, mem_pct), (swap_used, swap_total, swap_pct) = backend.get_memory_and_swap_info()
-            used_disk, total_disk, disk_pct = backend.get_disk_info()
-            bat_pct, bat_status = backend.get_battery_info()
-            uptime_str = backend.get_uptime_str()
-            net_iface, net_rx, net_tx = backend.get_network_io()
-            load_avg = backend.get_load_average()
-            proc_count = backend.get_process_count()
-            gov, driver = backend.get_cpu_governor_driver()
+            temp = snap["temp"]
+            used_mem, total_mem, mem_pct = snap["mem_info"]
+            swap_used, swap_total, swap_pct = snap["swap_info"]
+            used_disk, total_disk, disk_pct = snap["disk_info"]
+            bat_pct, bat_status = snap["bat_info"]
+            uptime_str = snap["uptime_str"]
+            net_iface, net_rx, net_tx = snap["net_io"]
+            load_avg = snap["load_avg"]
+            proc_count = snap["proc_count"]
+            gov, driver = snap["gov_drv"]
 
-            now = time.monotonic()
+            now = snap["now"]
             net_rate_str = ""
             if (
                 self._prev_net_rx is not None
@@ -507,6 +587,76 @@ class ArchGtkApp(Adw.Application):
             if hasattr(self, "card_cpu_gov") and self.card_cpu_gov:
                 self.card_cpu_gov._val_lbl.set_text(f"{driver} ({gov})")
 
+            # Reboot required banner
+            reboot_info = snap.get("reboot_info")
+            if reboot_info and getattr(self, "dashboard_reboot_banner", None):
+                self.dashboard_reboot_banner.update_reboot_state(*reboot_info)
+
+            # GPU & NPU Telemetry
+            gpu_info = snap.get("gpu_info")
+            npu_info = snap.get("npu_info")
+            if getattr(self, "accel_section_box", None) and getattr(self, "accel_grid_container", None):
+                show_gpu_load = bool(gpu_info and gpu_info.get("usage_pct") is not None)
+                show_gpu_temp = bool(gpu_info and gpu_info.get("temp_c") is not None)
+                show_gpu_vram = bool(
+                    gpu_info
+                    and gpu_info.get("vram_used_gb") is not None
+                    and gpu_info.get("vram_total_gb") is not None
+                )
+                show_npu = bool(npu_info)
+                layout_key = (show_gpu_load, show_gpu_temp, show_gpu_vram, show_npu)
+
+                if layout_key != getattr(self, "_accel_layout_key", None):
+                    self._accel_layout_key = layout_key
+                    # Detach cards from any previous grid before re-attaching
+                    for c in (self.card_gpu_load, self.card_gpu_temp, self.card_gpu_vram, self.card_npu_load):
+                        parent = c.get_parent()
+                        if parent is not None:
+                            parent.remove(c)
+                    while child := self.accel_grid_container.get_first_child():
+                        self.accel_grid_container.remove(child)
+
+                    active_cards: list[Gtk.Widget] = []
+                    if show_gpu_load:
+                        active_cards.append(self.card_gpu_load)
+                    if show_gpu_temp:
+                        active_cards.append(self.card_gpu_temp)
+                    if show_gpu_vram:
+                        active_cards.append(self.card_gpu_vram)
+                    if show_npu:
+                        active_cards.append(self.card_npu_load)
+
+                    if active_cards:
+                        self.accel_grid_container.append(_make_card_grid(active_cards))
+                        self.accel_section_box.set_visible(True)
+                    else:
+                        self.accel_section_box.set_visible(False)
+
+                if show_gpu_load:
+                    self.card_gpu_load.update_val(gpu_info["usage_pct"])
+                    gpu_tip = f"{gpu_info.get('name', 'GPU')} ({gpu_info.get('driver', '')})"
+                    if gpu_info.get("power_w") is not None:
+                        gpu_tip += f"\nPower: {gpu_info['power_w']:.1f} W"
+                    self.card_gpu_load.set_tooltip_text(gpu_tip)
+                if show_gpu_temp:
+                    self.card_gpu_temp._val_lbl.set_text(f"{gpu_info['temp_c']:.1f}")
+                    if gpu_info.get("power_w") is not None:
+                        self.card_gpu_temp.set_tooltip_text(f"GPU Power: {gpu_info['power_w']:.1f} W")
+                if show_gpu_vram:
+                    self.card_gpu_vram._max_limit = gpu_info["vram_total_gb"]
+                    self.card_gpu_vram.update_val(gpu_info["vram_used_gb"])
+                    self.card_gpu_vram.set_tooltip_text(
+                        f"{gpu_info['vram_used_gb']:.2f} / {gpu_info['vram_total_gb']:.2f} GiB"
+                    )
+                if show_npu:
+                    self.card_npu_load.update_val(npu_info["usage_pct"])
+                    npu_tip = f"{npu_info.get('name', 'NPU')} ({npu_info.get('driver', '')})"
+                    if npu_info.get("freq_mhz"):
+                        npu_tip += f"\nClock: {npu_info['freq_mhz']} MHz"
+                    if npu_info.get("power_w") is not None:
+                        npu_tip += f"\nPower: {npu_info['power_w']:.2f} W"
+                    self.card_npu_load.set_tooltip_text(npu_tip)
+
             if hasattr(self, "card_ram") and self.card_ram:
                 self.card_ram._max_limit = total_mem
                 self.card_ram.update_val(used_mem)
@@ -553,7 +703,7 @@ class ArchGtkApp(Adw.Application):
         except Exception as e:
             log.warning("Telemetry tick update failed: %s", e)
 
-        return True
+        return False
 
     # ── Actions & Theme Switching ──────────────────────────────────────────────
 
@@ -796,6 +946,27 @@ class ArchGtkApp(Adw.Application):
                 self.wallpaper_controller._folder = ""
             if hasattr(self, "reset_sidebar_expanded"):
                 self.reset_sidebar_expanded()
+
+            if hasattr(self, "setting_switch_tray") and self.setting_switch_tray:
+                self.setting_switch_tray.set_active(False)
+            if hasattr(self, "setting_tray_style_row") and self.setting_tray_style_row:
+                self.setting_tray_style_row.set_selected(0)
+                self.setting_tray_style_row.set_sensitive(False)
+            if hasattr(self, "setting_tray_click_row") and self.setting_tray_click_row:
+                self.setting_tray_click_row.set_selected(0)
+                self.setting_tray_click_row.set_sensitive(False)
+            if hasattr(self, "setting_tray_lowbat_row") and self.setting_tray_lowbat_row:
+                self.setting_tray_lowbat_row.set_active(True)
+                self.setting_tray_lowbat_row.set_sensitive(False)
+            if hasattr(self, "setting_tray_bulk_row") and self.setting_tray_bulk_row:
+                self.setting_tray_bulk_row.set_sensitive(False)
+            if hasattr(self, "setting_tray_rows") and self.setting_tray_rows:
+                mode_idx = {"menu": 0, "solo": 1, "off": 2}
+                for key, row in self.setting_tray_rows.items():
+                    row.set_selected(mode_idx.get(DEFAULT_TRAY_ITEMS.get(key, "off"), 2))
+                    row.set_sensitive(False)
+            if self.tray_manager:
+                self.tray_manager.sync_from_settings()
 
             action_theme = self.lookup_action("theme-color")
             if action_theme:

@@ -10,13 +10,13 @@ This supersedes my older `fetch-gtk` app (all the live telemetry and system over
 
 ## What it does
 
-- **Dashboard & System Info**: Live CPU speeds, temps, load, governor, RAM, swap, disk, network traffic, plus a fastfetch style overview you can copy as text or save as a PNG
+- **Dashboard & System Info**: Live CPU speeds, temps, load, governor, GPU load/temp/VRAM (AMD, Intel, NVIDIA), NPU usage % (AMD XDNA, Intel NPU, Rockchip, ARM devfreq), RAM, swap, disk, network traffic, kernel upgrade reboot banner, plus a fastfetch style overview you can copy as text or save as a PNG
 - **Internet**: Ethernet, Wi-Fi, DNS presets (or custom), WireGuard/VPN, and Tailscale via NetworkManager. Sensitive stuff like your IP, gateway, DNS, and MAC is hidden by default and shows when you click it
 - **Bluetooth**: Native BlueZ controls with auto scanning, battery levels, pairing passkeys, and connect/disconnect/forget
 - **Firewall**: Toggle `ufw` or `firewalld`, check default policies, and add or remove port and service rules
-- **Displays**: Monitor layout preview, resolution, refresh rate, scale, rotation, VRR, laptop brightness, a 15 second auto revert prompt so you don't lock yourself out, and an option to save across reboots
-- **Sound**: PipeWire/PulseAudio output and input switching, ports, test chime, live visual mic level bar (no playback or echo), boost up to 150%, per app volume and routing, and card profiles
-- **Mouse & Keyboard**: Pointer speed (with per device mouse overrides on Hyprland), flat or adaptive accel, natural scroll, left handed mode, keyboard layout, repeat rate/delay, and touchpad controls when a laptop touchpad is detected
+- **Displays**: Monitor layout preview, resolution, refresh rate, scale, rotation, VRR, Night Light color temperature (`hyprsunset`, `wlsunset`, `gammastep`), laptop brightness, a 15 second auto revert prompt so you don't lock yourself out, and an option to save across reboots
+- **Sound**: PipeWire/PulseAudio output and input switching, ports, live wireless headset battery (OpenLinkHub, HeadsetControl, UPower), test chime, live visual mic level bar (no playback or echo), boost up to 150%, per app volume and routing, and card profiles
+- **Mouse & Keyboard**: Pointer speed (with per device mouse overrides on Hyprland), flat or adaptive accel, natural scroll, left handed mode, keyboard layout, repeat rate/delay, live wireless mouse & keyboard battery, and touchpad controls when a laptop touchpad is detected
 - **Storage**: Drive usage cards with filesystem badges and temps, safe USB mount and eject (`udisksctl`), Trash size and empty button, and SSD TRIM (`fstrim`)
 - **Wallpaper**: Static wallpaper picker and folder gallery that hooks into whatever daemon you already run (`awww`/`swww`, `hyprpaper`, Sway, `swaybg`, or `feh`), with fit modes and optional save across reboots
 - **Themes**: Dark/light mode, GTK theme, icons, cursor theme and size, fonts, and text scaling across `gsettings`, GTK3/4 configs, and live WM cursors
@@ -27,7 +27,8 @@ This supersedes my older `fetch-gtk` app (all the live telemetry and system over
 - **Services**: Browse system and user systemd services, filter by running/failed/enabled, start/stop/restart/enable/disable (with warnings on important ones), and view `journalctl` logs right in the app
 - **Arch Updates**: Separate official (`checkupdates` + `sudo pacman -Syu`) and AUR (`yay`/`paru`) checks, Pacman mirrorlist manager (add, remove, move mirrors to the top, or run `reflector`), cache cleanup (`paccache -rk3`), orphan removal, `.pacnew`/`.pacsave` finder, and recent pacman logs
 - **Missing tools**: If an optional tool isn't installed (like `ufw`, `reflector`, `hyprpaper`/`awww`/`swaybg`, `power-profiles-daemon`/`tuned`, or `udisks2`), the app gives you a button to install it in your terminal instead of just showing a dead screen
-- **Hardware companion hints**: Automatically spots connected brand peripherals (Logitech, Corsair, SteelSeries, HyperX, Razer, ASUS ROG, Keychron, AIO coolers) and suggests the one best official repo tool for that device (`headsetcontrol`, `piper`, `solaar`, `ckb-next`, `openrgb`, `coolercontrol`, `asusctl`), or shows a quiet checkmark if it's already installed
+- **Hardware companion hints**: Automatically spots connected brand peripherals (Logitech, Corsair, SteelSeries, HyperX, Razer, ASUS ROG, Keychron, AIO coolers) and suggests the one best Linux tool for that device (`headsetcontrol`, `piper`, `solaar`, `openlinkhub`, `ckb-next`, `openrgb`, `coolercontrol`, `asusctl`/`rog-control-center`), or shows a quiet checkmark if it's already installed
+- **System Tray & Quick Panel**: Optional close-to-tray mode (`arch-gtk --minimized`) for Waybar, nwg-panel, and other SNI bars, with a GNOME-style Quick Settings popup on left-click (volume slider, mic/output mute, Night Light, power profiles, VPN, live batteries, and telemetry), optional solo status badges, and low-battery desktop alerts
 - **Accent colors**: Same switchable themes as `Ryzenadj-gtk` and `cpupower-gtk` (Adwaita Default, Ryzen Red, DLSS Green, 14nm+++ Blue, Archbtw Blue, Saints Purple, Noctua Brown)
 
 ## How it handles your configs
@@ -69,6 +70,8 @@ Optional (only install what you actually use, the app will offer to install anyt
 - `udisks2` (USB mount & eject on Storage tab)
 - `pacman-contrib` (Safe update checks and cache cleaning)
 - `reflector` (Mirrorlist ranking on Arch Updates tab)
+- `hyprsunset`, `wlsunset`, or `gammastep` (Night Light color temperature on Displays tab)
+- `python-cairo` (Solo status badges in the System Tray)
 
 ## Install
 

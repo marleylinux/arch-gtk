@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from typing import Any
 
 from gi.repository import Gdk, Gio, GLib
@@ -1266,3 +1267,203 @@ def set_backlight_percent(device: str, max_val: int, pct: int) -> tuple[bool, st
         return False, err
 
     return False, "Could not adjust screen brightness (logind unavailable)"
+
+
+# ── Night Light / Color Temperature Control ────────────────────────────────────
+
+def _find_user_proc_cmdline(proc_name: str) -> list[str] | None:
+    """Return cmdline argv list of a running user process matching proc_name, or None."""
+    my_uid = os.getuid()
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                if os.stat(f"/proc/{pid}").st_uid != my_uid:
+                    continue
+                with open(f"/proc/{pid}/comm", "r") as f:
+                    comm = f.read().strip()
+                if comm != proc_name:
+                    continue
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    raw = f.read()
+                parts = [p.decode("utf-8", errors="ignore") for p in raw.split(b"\0") if p]
+                return parts or [proc_name]
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def _parse_flag_int(argv: list[str], flag: str) -> int | None:
+    for i, arg in enumerate(argv):
+        if arg == flag and i + 1 < len(argv):
+            val = argv[i + 1].split(":")[-1]
+            try:
+                return int(val)
+            except ValueError:
+                return None
+        if arg.startswith(flag) and len(arg) > len(flag):
+            val = arg[len(flag):].lstrip("=").split(":")[-1]
+            try:
+                return int(val)
+            except ValueError:
+                return None
+    return None
+
+
+def get_night_light_info() -> dict:
+    """Detect available Night Light backend, active state, and current color temperature."""
+    is_hyprland = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+    is_wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or (os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland")
+
+    if is_hyprland:
+        rec_pkg, rec_name = "hyprsunset", "hyprsunset"
+        order = ["hyprsunset", "wlsunset", "gammastep"]
+    elif is_wayland:
+        rec_pkg, rec_name = "wlsunset", "wlsunset"
+        order = ["wlsunset", "gammastep", "hyprsunset"]
+    else:
+        rec_pkg, rec_name = "gammastep", "gammastep"
+        order = ["gammastep"]
+
+    backend = next((b for b in order if shutil.which(b)), None)
+    if not backend:
+        return {
+            "backend": None,
+            "available": False,
+            "active": False,
+            "temperature": 4500,
+            "recommended_pkg": rec_pkg,
+            "recommended_name": rec_name,
+        }
+
+    active = False
+    temp = 4500
+
+    if backend == "hyprsunset":
+        argv = _find_user_proc_cmdline("hyprsunset")
+        if argv is not None:
+            ok, out = _run_cmd(["hyprctl", "hyprsunset", "temperature"], timeout=2.0)
+            if ok and out.strip():
+                m = re.search(r"(\d{3,5})", out)
+                if m:
+                    cur = int(m.group(1))
+                    if cur < 6400:
+                        active = True
+                        temp = max(2500, min(6500, cur))
+                    else:
+                        active = False
+            else:
+                # Fallback to cmdline -t if hyprctl temperature query isn't supported on older hyprsunset
+                t = _parse_flag_int(argv, "-t")
+                if t is not None and t < 6400:
+                    active = True
+                    temp = max(2500, min(6500, t))
+    elif backend == "wlsunset":
+        argv = _find_user_proc_cmdline("wlsunset")
+        if argv is not None:
+            active = True
+            t = _parse_flag_int(argv, "-t")
+            if t is not None:
+                temp = max(2500, min(6500, t))
+    elif backend == "gammastep":
+        argv = _find_user_proc_cmdline("gammastep")
+        if argv is not None:
+            active = True
+            t = _parse_flag_int(argv, "-O") or _parse_flag_int(argv, "-t")
+            if t is not None:
+                temp = max(2500, min(6500, t))
+
+    return {
+        "backend": backend,
+        "available": True,
+        "active": active,
+        "temperature": temp,
+        "recommended_pkg": rec_pkg,
+        "recommended_name": rec_name,
+    }
+
+
+def set_night_light(enabled: bool, temperature: int = 4500, backend: str | None = None) -> tuple[bool, str]:
+    """Enable, update, or disable Night Light color temperature."""
+    temp = max(2500, min(6500, int(round(temperature))))
+    if not backend:
+        backend = get_night_light_info().get("backend")
+    if not backend:
+        return False, "No Night Light tool installed (install hyprsunset, wlsunset, or gammastep)"
+
+    if backend == "hyprsunset":
+        running = _find_user_proc_cmdline("hyprsunset") is not None
+        if enabled:
+            if not running:
+                try:
+                    subprocess.Popen(
+                        ["hyprsunset", "-t", str(temp)],
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return True, ""
+                except Exception as e:
+                    return False, f"Failed to start hyprsunset: {e}"
+            ok, err = _run_cmd(["hyprctl", "hyprsunset", "temperature", str(temp)], timeout=3.0)
+            if ok:
+                return True, ""
+            # Fallback if running older hyprsunset without IPC socket
+            subprocess.run(["pkill", "-x", "hyprsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.1)
+            try:
+                subprocess.Popen(
+                    ["hyprsunset", "-t", str(temp)],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return True, ""
+            except Exception as e:
+                return False, err or str(e)
+        else:
+            if running:
+                ok, _ = _run_cmd(["hyprctl", "hyprsunset", "identity"], timeout=3.0)
+                if not ok:
+                    subprocess.run(["pkill", "-x", "hyprsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, ""
+
+    if backend == "wlsunset":
+        subprocess.run(["pkill", "-x", "wlsunset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not enabled:
+            return True, ""
+        time.sleep(0.1)
+        # wlsunset requires low temp (-t) strictly less than high temp (-T)
+        low_t = min(temp, 6400)
+        try:
+            subprocess.Popen(
+                ["wlsunset", "-T", "6500", "-t", str(low_t)],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True, ""
+        except Exception as e:
+            return False, f"Failed to start wlsunset: {e}"
+
+    if backend == "gammastep":
+        subprocess.run(["pkill", "-x", "gammastep"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.1)
+        if not enabled:
+            _run_cmd(["gammastep", "-x"], timeout=3.0)
+            return True, ""
+        try:
+            subprocess.Popen(
+                ["gammastep", "-P", "-O", str(temp)],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True, ""
+        except Exception as e:
+            return False, f"Failed to start gammastep: {e}"
+
+    return False, f"Unsupported Night Light backend: {backend}"

@@ -341,6 +341,23 @@ class AudioPageController:
 
         top.append(info_box)
 
+        battery_box = None
+        battery_icon = None
+        battery_lbl = None
+        if not is_input:
+            battery_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            battery_box.add_css_class("battery-pill")
+            battery_box.set_valign(Gtk.Align.CENTER)
+            battery_box.set_visible(False)
+
+            battery_icon = Gtk.Image.new_from_icon_name("battery-good-symbolic")
+            battery_icon.set_pixel_size(14)
+            battery_box.append(battery_icon)
+
+            battery_lbl = Gtk.Label(label="")
+            battery_box.append(battery_lbl)
+            top.append(battery_box)
+
         vol_badge = Gtk.Label(label="—")
         vol_badge.add_css_class("audio-vol-badge")
         vol_badge.set_valign(Gtk.Align.CENTER)
@@ -407,6 +424,9 @@ class AudioPageController:
             "mic_bar": mic_bar,
             "mic_state_lbl": mic_state_lbl,
             "mic_test_btn": mic_test_btn,
+            "battery_box": battery_box,
+            "battery_icon": battery_icon,
+            "battery_lbl": battery_lbl,
         }
 
     # ── Async State Refresh ────────────────────────────────────────────────────
@@ -422,13 +442,19 @@ class AudioPageController:
             try:
                 state = audio.get_audio_state()
                 recs = peripherals.get_recommendations_for_tab("sound")
+                headsets = audio.get_headset_battery()
             except Exception as e:
-                state, recs = {"available": False, "error": str(e)}, []
-            GLib.idle_add(self._apply_state, state, recs)
+                state, recs, headsets = {"available": False, "error": str(e)}, [], []
+            GLib.idle_add(self._apply_state, state, recs, headsets)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_state(self, state: dict, recs: list[dict] | None = None) -> bool:
+    def _apply_state(
+        self,
+        state: dict,
+        recs: list[dict] | None = None,
+        headsets: list[dict] | None = None,
+    ) -> bool:
         self._refreshing = False
         self._state = state
 
@@ -456,6 +482,7 @@ class AudioPageController:
         self._updating = True
         try:
             self._sync_output(state)
+            self._sync_headset_battery(headsets or [])
             self._sync_input(state)
             self._sync_streams(state, is_recording=False)
             self._sync_streams(state, is_recording=True)
@@ -466,6 +493,41 @@ class AudioPageController:
         if self._pending_refresh:
             self.refresh_async()
         return False
+
+    def _sync_headset_battery(self, headsets: list[dict]) -> None:
+        bat_box = self.out_card.get("battery_box")
+        bat_icon = self.out_card.get("battery_icon")
+        bat_lbl = self.out_card.get("battery_lbl")
+        if not bat_box or not bat_icon or not bat_lbl:
+            return
+        if not headsets:
+            bat_box.set_visible(False)
+            return
+
+        dev = headsets[0]
+        name = dev.get("device") or "Wireless Headset"
+        status = dev.get("status", "")
+        level = dev.get("level")
+
+        bat_box.remove_css_class("low")
+        if status == "BATTERY_CHARGING":
+            bat_icon.set_from_icon_name("battery-full-charging-symbolic")
+            bat_lbl.set_text(f"{level}% Charging" if level is not None else "Charging")
+            bat_box.set_tooltip_text(f"{name}: Charging" + (f" ({level}%)" if level is not None else ""))
+        elif level is not None:
+            if level <= 20:
+                bat_icon.set_from_icon_name("battery-low-symbolic")
+                bat_box.add_css_class("low")
+            elif level <= 50:
+                bat_icon.set_from_icon_name("battery-medium-symbolic")
+            else:
+                bat_icon.set_from_icon_name("battery-good-symbolic")
+            bat_lbl.set_text(f"{level}%")
+            bat_box.set_tooltip_text(f"{name} battery: {level}%")
+        else:
+            bat_box.set_visible(False)
+            return
+        bat_box.set_visible(True)
 
     def _is_slider_locked(self, key: str) -> bool:
         return time.monotonic() < self._slider_lock_until.get(key, 0.0)

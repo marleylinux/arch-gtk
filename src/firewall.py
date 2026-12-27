@@ -233,13 +233,26 @@ def _read_ufw_state() -> dict:
     }
 
 
-def _parse_firewalld_zone_xml(xml_text: str) -> list[dict]:
+def _map_firewalld_target(target: str) -> str:
+    t = (target or "").strip().upper()
+    if t == "ACCEPT":
+        return "Allow"
+    if t == "DROP":
+        return "Drop"
+    if t in ("REJECT", "%%REJECT%%"):
+        return "Reject"
+    return "Deny"
+
+
+def _parse_firewalld_zone_xml(xml_text: str) -> tuple[list[dict], str]:
     """Parse /etc/firewalld/zones/<zone>.xml rootlessly when firewall-cmd requires Polkit."""
     rules: list[dict] = []
+    target = "default"
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
-        return rules
+        return rules, target
+    target = (root.get("target") or "default").strip()
     for elem in root.findall("port"):
         p = (elem.get("port") or "").strip()
         pr = (elem.get("protocol") or "tcp").strip().lower()
@@ -267,7 +280,7 @@ def _parse_firewalld_zone_xml(xml_text: str) -> list[dict]:
                 "ip_version": "Service",
                 "kind": "service",
             })
-    return rules
+    return rules, target
 
 
 def _read_firewalld_state() -> dict:
@@ -275,6 +288,7 @@ def _read_firewalld_state() -> dict:
     enabled = ok_act and out_act.strip() == "active"
 
     zone = "public"
+    default_in = "Deny"
     rules: list[dict] = []
     if enabled:
         ok_z, out_z = _run_cmd(["firewall-cmd", "--get-default-zone"], timeout=4.0)
@@ -292,6 +306,10 @@ def _read_firewalld_state() -> dict:
                                 break
             except OSError:
                 pass
+
+        ok_t, out_t = _run_cmd(["firewall-cmd", "--zone", zone, "--get-target"], timeout=4.0)
+        if ok_t and out_t.strip():
+            default_in = _map_firewalld_target(out_t.strip())
 
         ok_p, out_p = _run_cmd(["firewall-cmd", "--list-ports"], timeout=4.0)
         ok_s, out_s = _run_cmd(["firewall-cmd", "--list-services"], timeout=4.0)
@@ -329,7 +347,9 @@ def _read_firewalld_state() -> dict:
                 if os.path.isfile(zfile):
                     try:
                         with open(zfile, "r", errors="replace") as f:
-                            rules = _parse_firewalld_zone_xml(f.read())
+                            rules, xml_target = _parse_firewalld_zone_xml(f.read())
+                        if not ok_t:
+                            default_in = _map_firewalld_target(xml_target)
                         break
                     except OSError:
                         pass
@@ -339,7 +359,7 @@ def _read_firewalld_state() -> dict:
         "backend": "firewalld",
         "backend_label": "firewalld",
         "enabled": enabled,
-        "default_incoming": "Deny",
+        "default_incoming": default_in,
         "default_outgoing": "Allow",
         "zone": zone,
         "rules": rules,

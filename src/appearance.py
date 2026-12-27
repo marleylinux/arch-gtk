@@ -161,6 +161,38 @@ def _write_gtk_ini(path: str, updates: dict[str, str], remove_keys: tuple[str, .
     atomic_write(path, buf.getvalue())
 
 
+def get_preferred_color_scheme() -> str | None:
+    """Read user's configured color scheme quickly (in-process Gio.Settings, then GTK settings.ini).
+
+    Returns 'prefer-dark', 'prefer-light', 'default', or None if unset.
+    """
+    try:
+        from gi.repository import Gio
+
+        src = Gio.SettingsSchemaSource.get_default()
+        schema = src.lookup("org.gnome.desktop.interface", True) if src else None
+        if schema and schema.has_key("color-scheme"):
+            settings = Gio.Settings.new("org.gnome.desktop.interface")
+            if settings.get_user_value("color-scheme") is not None:
+                cs = settings.get_string("color-scheme")
+                if cs in ("default", "prefer-light", "prefer-dark"):
+                    return cs
+    except Exception:
+        pass
+
+    for path in (
+        os.path.expanduser("~/.config/gtk-4.0/settings.ini"),
+        os.path.expanduser("~/.config/gtk-3.0/settings.ini"),
+    ):
+        ini = _read_gtk_ini(path)
+        pref_dark = (ini.get("gtk-application-prefer-dark-theme") or "").strip().lower()
+        if pref_dark in ("1", "true"):
+            return "prefer-dark"
+        if pref_dark in ("0", "false"):
+            return "prefer-light"
+    return None
+
+
 def _gget(key: str) -> str:
     ok, out = _run_cmd(["gsettings", "get", "org.gnome.desktop.interface", key], timeout=2.0)
     return out.strip().strip("'") if ok else ""
@@ -247,6 +279,8 @@ def apply_appearance(cfg: dict) -> tuple[bool, str]:
     prefer_dark_val = "1" if scheme == "prefer-dark" else "0"
 
     # 1. Update gsettings (used by xdg-desktop-portal-gtk, Libadwaita, GNOME, and Flatpak apps)
+    gsettings_failed = False
+    gsettings_err = ""
     if shutil.which("gsettings"):
         pairs = [
             ("color-scheme", scheme),
@@ -260,7 +294,11 @@ def apply_appearance(cfg: dict) -> tuple[bool, str]:
             ("text-scaling-factor", f"{text_scale:.2f}"),
         ]
         for key, val in pairs:
-            _run_cmd(["gsettings", "set", "org.gnome.desktop.interface", key, val], timeout=2.0)
+            ok_g, err_g = _run_cmd(["gsettings", "set", "org.gnome.desktop.interface", key, val], timeout=2.0)
+            if not ok_g:
+                gsettings_failed = True
+                if not gsettings_err and err_g:
+                    gsettings_err = err_g
 
     # 2. Update GTK 3 and GTK 4 settings.ini atomically (preserving unrelated user keys)
     ini_updates = {
@@ -297,4 +335,7 @@ def apply_appearance(cfg: dict) -> tuple[bool, str]:
         safe_cursor = cursor_theme.replace("\\", "\\\\").replace('"', '\\"')
         _run_cmd(["swaymsg", "--", f'seat seat0 xcursor_theme "{safe_cursor}" {cursor_size}'], timeout=3.0)
 
+    if gsettings_failed:
+        note = f" ({gsettings_err})" if gsettings_err else ""
+        return True, f"Saved GTK3/GTK4 configs, but gsettings failed{note}"
     return True, "Appearance applied across GTK3, GTK4, and desktop settings"

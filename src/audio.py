@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import wave
 from typing import Any, Callable
 
@@ -752,3 +753,160 @@ class MicLevelMonitor:
                     self._proc = None
             if not stop_ev.is_set():
                 GLib.idle_add(self._on_level, 0.0)
+
+
+def parse_headsetcontrol_json(raw: str) -> list[dict]:
+    """Parse `headsetcontrol -b -o json` output into a list of headset battery dicts."""
+    if not raw or not raw.strip():
+        return []
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return []
+
+    devices = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(devices, list):
+        return []
+
+    results: list[dict] = []
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        bat = dev.get("battery")
+        if not isinstance(bat, dict):
+            continue
+        status = str(bat.get("status") or "").upper()
+        if status not in ("BATTERY_AVAILABLE", "BATTERY_CHARGING"):
+            continue
+        raw_lvl = bat.get("level")
+        level: int | None = None
+        if isinstance(raw_lvl, (int, float)) and raw_lvl >= 0:
+            level = max(0, min(100, int(round(raw_lvl))))
+        results.append({
+            "device": str(dev.get("device") or dev.get("product") or "Wireless Headset"),
+            "status": status,
+            "level": level,
+        })
+    return results
+
+
+def _get_upower_headset_batteries() -> list[dict]:
+    """Read Bluetooth/HID headset & headphone batteries from UPower (D-Bus or upower CLI)."""
+    if not shutil.which("upower"):
+        return []
+    try:
+        res = subprocess.run(
+            ["upower", "-d"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return []
+    except Exception:
+        return []
+
+    results: list[dict] = []
+    blocks = ("\n" + res.stdout).split("\nDevice: ")
+    for blk in blocks[1:]:
+        lines = blk.splitlines()
+        dev_path = lines[0].strip().lower()
+        # UPower paths for audio headsets/headphones contain headset_ or headphones_
+        is_audio = any(k in dev_path for k in ("headset", "headphone", "earbud", "audio"))
+        model = ""
+        pct: int | None = None
+        state = ""
+        for line in lines[1:]:
+            s = line.strip()
+            if s.startswith("model:"):
+                model = s.split(":", 1)[1].strip()
+            elif s.startswith("percentage:"):
+                m = re.search(r"(\d+)", s)
+                if m:
+                    pct = max(0, min(100, int(m.group(1))))
+            elif s.startswith("state:"):
+                state = s.split(":", 1)[1].strip().lower()
+            elif s.startswith("icon-name:") and any(k in s.lower() for k in ("headset", "headphone")):
+                is_audio = True
+
+        if not is_audio or pct is None:
+            continue
+        status = "BATTERY_CHARGING" if state == "charging" else "BATTERY_AVAILABLE"
+        results.append({
+            "device": model or "Wireless Headset",
+            "status": status,
+            "level": pct,
+        })
+    return results
+
+
+def parse_openlinkhub_battery_json(raw: str) -> list[dict]:
+    """Parse OpenLinkHub GET /api/batteryStats JSON for connected headsets (DeviceType == 2)."""
+    if not raw or not raw.strip():
+        return []
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return []
+
+    results: list[dict] = []
+    for item in data.values():
+        if not isinstance(item, dict):
+            continue
+        if item.get("DeviceType") != 2:
+            continue
+        if item.get("Connected") is False:
+            continue
+        raw_lvl = item.get("Level")
+        level: int | None = None
+        if isinstance(raw_lvl, (int, float)) and raw_lvl >= 0:
+            level = max(0, min(100, int(round(raw_lvl))))
+        chg_lbl = str(item.get("ChargingLabel") or "").strip().lower()
+        is_charging = chg_lbl == "charging" or item.get("Charging") == 1
+        if level is None and not is_charging:
+            continue
+        results.append({
+            "device": str(item.get("Device") or "Corsair Headset"),
+            "status": "BATTERY_CHARGING" if is_charging else "BATTERY_AVAILABLE",
+            "level": level,
+        })
+    return results
+
+
+def _get_openlinkhub_headset_batteries() -> list[dict]:
+    """Query local OpenLinkHub REST API for connected Corsair wireless headset battery."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:27003/api/batteryStats", timeout=0.6) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return []
+            raw = resp.read().decode("utf-8", errors="ignore")
+        return parse_openlinkhub_battery_json(raw)
+    except Exception:
+        return []
+
+
+def get_headset_battery() -> list[dict]:
+    """Query connected wireless headset battery via OpenLinkHub, headsetcontrol, or UPower."""
+    olh = _get_openlinkhub_headset_batteries()
+    if olh:
+        return olh
+
+    if shutil.which("headsetcontrol"):
+        try:
+            res = subprocess.run(
+                ["headsetcontrol", "-b", "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if res.returncode == 0:
+                parsed = parse_headsetcontrol_json(res.stdout)
+                if parsed:
+                    return parsed
+        except Exception:
+            pass
+
+    return _get_upower_headset_batteries()

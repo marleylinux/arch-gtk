@@ -1,4 +1,6 @@
 """Reusable UI components for arch-gtk."""
+import subprocess
+
 from gi.repository import Adw, Gtk, Pango
 
 import pkg_install
@@ -240,6 +242,7 @@ def populate_companion_section(container: Gtk.Box, app, recs: list[dict]) -> Non
                 f"Install {rec['tool_name']}",
                 rec["packages"],
                 enable_service=rec.get("enable_service"),
+                aur=bool(rec.get("aur", False)),
                 suggested=False,
             )
             row.add_suffix(btn)
@@ -266,3 +269,85 @@ def populate_companion_section(container: Gtk.Box, app, recs: list[dict]) -> Non
         container.append(line)
 
     container.set_visible(True)
+
+
+def _build_reboot_banner(app) -> Gtk.Box:
+    """Build a reusable kernel-upgrade reboot notice banner with confirmation dialog."""
+    banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    banner.add_css_class("display-notice-banner")
+    banner.set_margin_bottom(12)
+    banner.set_visible(False)
+
+    icon = Gtk.Image.new_from_icon_name("system-reboot-symbolic")
+    icon.set_pixel_size(24)
+    icon.set_valign(Gtk.Align.CENTER)
+    banner.append(icon)
+
+    text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    text_box.set_hexpand(True)
+    text_box.set_valign(Gtk.Align.CENTER)
+
+    title_lbl = Gtk.Label(label="Reboot Required")
+    title_lbl.add_css_class("heading")
+    title_lbl.set_halign(Gtk.Align.START)
+    text_box.append(title_lbl)
+
+    desc_lbl = Gtk.Label(label="A kernel upgrade has been installed. Restart to load the new kernel modules.")
+    desc_lbl.add_css_class("dim-label")
+    desc_lbl.set_halign(Gtk.Align.START)
+    desc_lbl.set_xalign(0.0)
+    desc_lbl.set_wrap(True)
+    text_box.append(desc_lbl)
+
+    banner.append(text_box)
+
+    btn = Gtk.Button(label="Restart Now")
+    btn.add_css_class("suggested-action")
+    btn.add_css_class("pill")
+    btn.set_valign(Gtk.Align.CENTER)
+
+    def _on_restart_clicked(_btn):
+        dlg = Adw.AlertDialog(
+            heading="Restart Computer?",
+            body="Unsaved work in open applications may be lost. Do you want to restart now?",
+        )
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("reboot", "Restart")
+        dlg.set_response_appearance("reboot", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+
+        def _on_resp(_d, resp):
+            if resp == "reboot":
+                try:
+                    subprocess.Popen(["systemctl", "reboot"])
+                except Exception as e:
+                    if hasattr(app, "_show_toast"):
+                        app._show_toast(f"Failed to reboot: {e}")
+
+        dlg.connect("response", _on_resp)
+        dlg.present(getattr(app, "win", None))
+
+    btn.connect("clicked", _on_restart_clicked)
+    banner.append(btn)
+
+    def _update(needed: bool, running: str = "", installed: str = "") -> None:
+        if not needed:
+            banner.set_visible(False)
+            return
+        if running and installed and installed != running:
+            desc_lbl.set_text(
+                f"Running kernel {running}, but {installed} is installed. Restart to load new kernel modules."
+            )
+        elif running:
+            desc_lbl.set_text(
+                f"Running kernel {running} was upgraded. Restart to load the new kernel modules."
+            )
+        else:
+            desc_lbl.set_text(
+                "A kernel upgrade has been installed. Restart to load the new kernel modules."
+            )
+        banner.set_visible(True)
+
+    banner.update_reboot_state = _update
+    return banner

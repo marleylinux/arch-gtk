@@ -1,8 +1,11 @@
 """Hardware vendor detection and community-best companion tool recommendations for arch-gtk."""
 import glob
+import json
 import os
 import re
 import shutil
+import subprocess
+import urllib.request
 
 # USB Interface Class codes (hex strings from sysfs bInterfaceClass)
 _CLS_AUDIO = "01"
@@ -34,15 +37,32 @@ _LOGI_SKIP_KW = (
     "joystick", "extreme 3d", "yeti", "blue snowball",
 )
 _CORSAIR_COOLER_KW = (
-    "hydro", "commander", "icue link", "lighting node", "h60", "h80", "h100",
+    "hydro", "commander", "lighting node", "h60", "h80", "h100",
     "h110", "h115", "h150", "h170", "pump", "cooler", "obsidian",
+)
+_CORSAIR_LINK_KW = (
+    "icue link", "link system hub", "titan 240", "titan 280", "titan 360", "titan rx",
+    "qx120", "qx140", "rx120", "rx140",
+)
+_CORSAIR_MODERN_HID_KW = (
+    "wireless", "receiver", "dongle", "slipstream",
+    "k70 core", "k70 pro", "k70 max", "k65 plus", "k65 pro", "k100 air",
+    "sabre", "m75", "m55", "darkstar", "nightsabre", "scimitar", "dark core", "katar pro xt",
+)
+_CORSAIR_OPENLINKHUB_HEADSET_KW = (
+    "hs80", "virtuoso", "hs65", "hs55", "void wireless v2", "void v2", "max", "slipstream",
+)
+_CORSAIR_MOUSE_KW = (
+    "mouse", "sabre", "m75", "m65", "m55", "darkstar", "nightsabre",
+    "scimitar", "dark core", "harpoon", "ironclaw", "katar", "glaive",
 )
 _MOUSE_KW = (
     "mouse", "rival", "aerox", "sensei", "prime", "model o", "model d",
-    "model i", "kone", "kain", "burst", "gladius", "keris", "harpe",
-    "spatha", "chakram", "pugio", "pulsefire", "basilisk", "deathadder",
+    "kone", "kain", "burst", "gladius", "keris", "harpe",
+    "spatha", "chakram", "pugio", "basilisk", "deathadder",
     "viper", "naga", "orochi", "cobra",
 )
+_GLORIOUS_PIPER_SKIP_KW = ("wireless", "model o 2", "model d 2", "model i", "pro", "v2")
 
 
 def _read_sysfs(path: str) -> str:
@@ -107,8 +127,26 @@ def _match_usb_device(dev: dict) -> dict | None:
     is_hid = _CLS_HID in classes
     is_video = _CLS_VIDEO in classes
 
-    # 1. Gaming USB headsets -> HeadsetControl (Sound tab)
+    # 1. Gaming USB headsets -> OpenLinkHub (modern Corsair) or HeadsetControl (Sound tab)
     if is_audio and not is_video and not any(kw in blob for kw in _AUDIO_NON_HEADSET_KW):
+        if vid == "1b1c" and (
+            dev.get("pid", "").startswith("2a")
+            or any(kw in blob for kw in _CORSAIR_OPENLINKHUB_HEADSET_KW)
+        ):
+            return {
+                "tab": "sound",
+                "device_name": _clean_device_name(mfg, prod, "Corsair Wireless Headset"),
+                "tool_name": "OpenLinkHub",
+                "binary": "OpenLinkHub",
+                "alt_binaries": ("openlinkhub",),
+                "alt_paths": ("/opt/OpenLinkHub/OpenLinkHub", "/opt/openlinkhub/OpenLinkHub"),
+                "packages": ["openlinkhub-bin"],
+                "aur": True,
+                "enable_service": "openlinkhub",
+                "reason": "Battery readout, EQ, sidetone, and RGB control for Corsair headsets (AUR)",
+                "icon": "audio-headset-symbolic",
+            }
+
         is_supported_headset = False
         if vid in ("046d", "1b1c", "1038", "1532", "1e7d", "1395"):
             is_supported_headset = True
@@ -127,7 +165,7 @@ def _match_usb_device(dev: dict) -> dict | None:
                 "icon": "audio-headset-symbolic",
             }
 
-    # 2. AIO liquid coolers -> CoolerControl (Power tab)
+    # 2. AIO liquid coolers -> OpenLinkHub (Corsair iCUE LINK) or CoolerControl (Power tab)
     if vid == "1e71" and ("kraken" in blob or "smart device" in blob or "rgb" in blob or "grid" in blob):
         return {
             "tab": "power",
@@ -137,6 +175,20 @@ def _match_usb_device(dev: dict) -> dict | None:
             "packages": ["coolercontrol"],
             "enable_service": "coolercontrold",
             "reason": "AIO pump, fan curves, and thermal monitoring",
+            "icon": "weather-clear-symbolic",
+        }
+    if vid == "1b1c" and any(kw in blob for kw in _CORSAIR_LINK_KW):
+        return {
+            "tab": "power",
+            "device_name": _clean_device_name(mfg, prod, "Corsair iCUE LINK Hub"),
+            "tool_name": "OpenLinkHub",
+            "binary": "OpenLinkHub",
+            "alt_binaries": ("openlinkhub",),
+            "alt_paths": ("/opt/OpenLinkHub/OpenLinkHub", "/opt/openlinkhub/OpenLinkHub"),
+            "packages": ["openlinkhub-bin"],
+            "aur": True,
+            "enable_service": "openlinkhub",
+            "reason": "Native Corsair iCUE LINK hub, AIO pump, LCD, fans, and RGB control (AUR)",
             "icon": "weather-clear-symbolic",
         }
     if vid == "1b1c" and any(kw in blob for kw in _CORSAIR_COOLER_KW):
@@ -182,21 +234,37 @@ def _match_usb_device(dev: dict) -> dict | None:
             "icon": "input-keyboard-symbolic" if is_logi_kb else "input-mouse-symbolic",
         }
 
-    # Corsair keyboards & mice (1b1c) -> ckb-next
+    # Corsair keyboards & mice (1b1c): wireless/receivers/2bxx PIDs/modern models -> OpenLinkHub, classic wired -> ckb-next
     if vid == "1b1c":
+        is_corsair_mouse = any(kw in blob for kw in _CORSAIR_MOUSE_KW)
+        is_modern_corsair = dev.get("pid", "").startswith("2b") or any(kw in blob for kw in _CORSAIR_MODERN_HID_KW)
+        if is_modern_corsair:
+            return {
+                "tab": "input",
+                "device_name": _clean_device_name(mfg, prod, "Corsair Mouse" if is_corsair_mouse else "Corsair Peripheral"),
+                "tool_name": "OpenLinkHub",
+                "binary": "OpenLinkHub",
+                "alt_binaries": ("openlinkhub",),
+                "alt_paths": ("/opt/OpenLinkHub/OpenLinkHub", "/opt/openlinkhub/OpenLinkHub"),
+                "packages": ["openlinkhub-bin"],
+                "aur": True,
+                "enable_service": "openlinkhub",
+                "reason": "Modern Corsair wireless & iCUE peripheral RGB, DPI, and profiles (AUR)",
+                "icon": "input-mouse-symbolic" if is_corsair_mouse else "input-keyboard-symbolic",
+            }
         return {
             "tab": "input",
-            "device_name": _clean_device_name(mfg, prod, "Corsair Peripheral"),
+            "device_name": _clean_device_name(mfg, prod, "Corsair Mouse" if is_corsair_mouse else "Corsair Peripheral"),
             "tool_name": "ckb-next",
             "binary": "ckb-next",
             "packages": ["ckb-next"],
             "enable_service": "ckb-next-daemon",
             "reason": "Corsair keyboard and mouse RGB, macros, DPI, and profiles",
-            "icon": "input-keyboard-symbolic",
+            "icon": "input-mouse-symbolic" if is_corsair_mouse else "input-keyboard-symbolic",
         }
 
-    # SteelSeries (1038), Glorious (258a / 320f), Roccat (1e7d): mice -> Piper, keyboards -> OpenRGB
-    if vid in ("1038", "1e7d") or (vid in ("258a", "320f") and "glorious" in blob):
+    # SteelSeries (1038), Roccat (1e7d): mice -> Piper, keyboards -> OpenRGB
+    if vid in ("1038", "1e7d"):
         if any(kw in blob for kw in _MOUSE_KW):
             return {
                 "tab": "input",
@@ -219,41 +287,56 @@ def _match_usb_device(dev: dict) -> dict | None:
             "icon": "input-keyboard-symbolic",
         }
 
-    # Razer (1532) -> OpenRGB (official Arch extra, no DKMS needed)
-    if vid == "1532":
-        return {
-            "tab": "input",
-            "device_name": _clean_device_name(mfg, prod, "Razer Peripheral"),
-            "tool_name": "OpenRGB",
-            "binary": "openrgb",
-            "packages": ["openrgb"],
-            "enable_service": None,
-            "reason": "Open source RGB lighting control for Razer gear",
-            "icon": "input-keyboard-symbolic",
-        }
-
-    # HyperX (0951 / 03f0) -> Piper for Pulsefire mice, OpenRGB for Alloy keyboards
-    if vid in ("0951", "03f0") and ("hyperx" in blob or "alloy" in blob or "pulsefire" in blob):
-        if "pulsefire" in blob or "mouse" in blob:
+    # Glorious (258a / 320f): wired original Model O/D -> Piper, others -> OpenRGB
+    if vid in ("258a", "320f") and "glorious" in blob:
+        if ("model o" in blob or "model d" in blob) and not any(kw in blob for kw in _GLORIOUS_PIPER_SKIP_KW):
             return {
                 "tab": "input",
-                "device_name": _clean_device_name(mfg, prod, "HyperX Mouse"),
+                "device_name": _clean_device_name(mfg, prod, "Glorious Mouse"),
                 "tool_name": "Piper",
                 "binary": "piper",
                 "packages": ["piper"],
                 "enable_service": None,
-                "reason": "DPI stages, polling rate, and button mapping",
+                "reason": "DPI stages, polling rate, LEDs, and button mapping",
                 "icon": "input-mouse-symbolic",
             }
         return {
             "tab": "input",
-            "device_name": _clean_device_name(mfg, prod, "HyperX Keyboard"),
+            "device_name": _clean_device_name(mfg, prod, "Glorious Peripheral"),
             "tool_name": "OpenRGB",
             "binary": "openrgb",
             "packages": ["openrgb"],
             "enable_service": None,
             "reason": "Open source RGB lighting control",
-            "icon": "input-keyboard-symbolic",
+            "icon": "input-mouse-symbolic" if any(kw in blob for kw in ("mouse", "model o", "model d", "model i")) else "input-keyboard-symbolic",
+        }
+
+    # Razer (1532) -> OpenRGB (official Arch extra, no DKMS needed)
+    if vid == "1532":
+        is_razer_mouse = any(kw in blob for kw in _MOUSE_KW)
+        return {
+            "tab": "input",
+            "device_name": _clean_device_name(mfg, prod, "Razer Mouse" if is_razer_mouse else "Razer Peripheral"),
+            "tool_name": "OpenRGB",
+            "binary": "openrgb",
+            "packages": ["openrgb"],
+            "enable_service": None,
+            "reason": "Open source RGB lighting control for Razer gear",
+            "icon": "input-mouse-symbolic" if is_razer_mouse else "input-keyboard-symbolic",
+        }
+
+    # HyperX (0951 / 03f0) -> OpenRGB (libratbag/Piper does not support Pulsefire mice)
+    if vid in ("0951", "03f0") and ("hyperx" in blob or "alloy" in blob or "pulsefire" in blob):
+        is_hx_mouse = "pulsefire" in blob or "mouse" in blob
+        return {
+            "tab": "input",
+            "device_name": _clean_device_name(mfg, prod, "HyperX Mouse" if is_hx_mouse else "HyperX Keyboard"),
+            "tool_name": "OpenRGB",
+            "binary": "openrgb",
+            "packages": ["openrgb"],
+            "enable_service": None,
+            "reason": "Open source RGB lighting control",
+            "icon": "input-mouse-symbolic" if is_hx_mouse else "input-keyboard-symbolic",
         }
 
     # ASUS ROG / TUF peripherals (0b05)
@@ -309,11 +392,21 @@ def _detect_asus_rog_laptop() -> dict | None:
         "device_name": product.strip() or "ASUS ROG / TUF Laptop",
         "tool_name": "asusctl",
         "binary": "asusctl",
-        "packages": ["asusctl"],
+        "packages": ["asusctl", "rog-control-center"],
         "enable_service": None,
-        "reason": "Fan curves, battery charge limits, and ASUS laptop controls",
+        "reason": "Fan curves, battery charge limits, and ROG Control Center GUI",
         "icon": "computer-symbolic",
     }
+
+
+def _is_tool_installed(rec: dict) -> bool:
+    for b in (rec["binary"], *rec.get("alt_binaries", ())):
+        if shutil.which(b):
+            return True
+    for p in rec.get("alt_paths", ()):
+        if os.path.isfile(p):
+            return True
+    return False
 
 
 def get_recommendations_for_tab(tab: str, usb_devices: list[dict] | None = None) -> list[dict]:
@@ -330,15 +423,138 @@ def get_recommendations_for_tab(tab: str, usb_devices: list[dict] | None = None)
         if key in seen:
             continue
         seen.add(key)
-        rec["installed"] = shutil.which(rec["binary"]) is not None
+        rec["installed"] = _is_tool_installed(rec)
         recs.append(rec)
 
     if tab == "power":
         asus = _detect_asus_rog_laptop()
         if asus:
-            asus["installed"] = shutil.which(asus["binary"]) is not None
+            asus["installed"] = _is_tool_installed(asus)
             recs.append(asus)
 
     # Show actionable (uninstalled) recommendations first, then subtle installed ticks
     recs.sort(key=lambda r: (r["installed"], r["device_name"].lower()))
     return recs
+
+
+def get_input_batteries() -> list[dict]:
+    """Read connected wireless mouse and keyboard battery levels.
+
+    Sources:
+      1. OpenLinkHub local API (DeviceType 0 = keyboard, 1 = mouse)
+      2. UPower (Logitech hidpp/Solaar, Bluetooth KBM, kernel HID devices)
+      3. /sys/class/power_supply/* with scope == Device (fallback)
+    """
+    results: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(kind: str, device: str, level: int | None, charging: bool) -> None:
+        if level is None and not charging:
+            return
+        key = (kind, device.strip().lower())
+        if key in seen:
+            return
+        seen.add(key)
+        results.append({
+            "kind": kind,  # "mouse" | "keyboard"
+            "device": device.strip() or ("Wireless Mouse" if kind == "mouse" else "Wireless Keyboard"),
+            "level": level,
+            "charging": charging,
+        })
+
+    # 1. OpenLinkHub (Corsair wireless keyboards & mice)
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:27003/api/batteryStats", timeout=0.6) as resp:
+            if getattr(resp, "status", 200) == 200:
+                payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(data, dict):
+                    for item in data.values():
+                        if not isinstance(item, dict):
+                            continue
+                        if item.get("Connected") is False:
+                            continue
+                        dtype = item.get("DeviceType")
+                        if dtype == 0:
+                            kind = "keyboard"
+                        elif dtype == 1:
+                            kind = "mouse"
+                        else:
+                            continue
+                        raw_lvl = item.get("Level")
+                        lvl = max(0, min(100, int(round(raw_lvl)))) if isinstance(raw_lvl, (int, float)) and raw_lvl >= 0 else None
+                        chg_lbl = str(item.get("ChargingLabel") or "").strip().lower()
+                        charging = chg_lbl == "charging" or item.get("Charging") == 1
+                        _add(kind, str(item.get("Device") or ""), lvl, charging)
+    except Exception:
+        pass
+
+    # 2. UPower (Logitech Unifying/Bolt/Lightspeed, Bluetooth mice & keyboards, kernel HID)
+    if shutil.which("upower"):
+        try:
+            res = subprocess.run(["upower", "-d"], capture_output=True, text=True, timeout=2.0)
+            if res.returncode == 0 and res.stdout:
+                for blk in ("\n" + res.stdout).split("\nDevice: ")[1:]:
+                    lines = blk.splitlines()
+                    dev_path = lines[0].strip().lower()
+                    kind = ""
+                    if "mouse" in dev_path:
+                        kind = "mouse"
+                    elif "keyboard" in dev_path:
+                        kind = "keyboard"
+                    model = ""
+                    pct: int | None = None
+                    state = ""
+                    for line in lines[1:]:
+                        s = line.strip()
+                        if s.startswith("model:"):
+                            model = s.split(":", 1)[1].strip()
+                        elif s.startswith("percentage:"):
+                            m = re.search(r"(\d+)", s)
+                            if m:
+                                pct = max(0, min(100, int(m.group(1))))
+                        elif s.startswith("state:"):
+                            state = s.split(":", 1)[1].strip().lower()
+                        elif not kind and s.startswith("icon-name:"):
+                            low = s.lower()
+                            if "mouse" in low:
+                                kind = "mouse"
+                            elif "keyboard" in low:
+                                kind = "keyboard"
+                    if not kind and model:
+                        ml = model.lower()
+                        if any(k in ml for k in ("mouse", "superlight", "deathadder", "viper", "basilisk", "mx master", "mx anywhere", "sabre", "aerox", "rival")):
+                            kind = "mouse"
+                        elif any(k in ml for k in ("keyboard", "mx keys", "keychron", "k65", "k70", "g915", "apex")):
+                            kind = "keyboard"
+                    if kind:
+                        _add(kind, model, pct, state == "charging")
+        except Exception:
+            pass
+
+    # 3. Direct sysfs power_supply fallback (hidpp_battery_* / Device-scoped HID batteries)
+    ps_root = "/sys/class/power_supply"
+    if os.path.isdir(ps_root):
+        try:
+            for entry in sorted(os.listdir(ps_root)):
+                pdir = os.path.join(ps_root, entry)
+                if _read_sysfs(os.path.join(pdir, "scope")).lower() != "device":
+                    continue
+                model = _read_sysfs(os.path.join(pdir, "model_name")) or entry
+                ml = model.lower()
+                kind = ""
+                if any(k in ml for k in ("mouse", "superlight", "g502", "g305", "mx master", "mx anywhere", "trackball", "sabre")):
+                    kind = "mouse"
+                elif any(k in ml for k in ("keyboard", "mx keys", "k65", "k70", "g915", "keychron")):
+                    kind = "keyboard"
+                if not kind:
+                    continue
+                cap_s = _read_sysfs(os.path.join(pdir, "capacity"))
+                pct = max(0, min(100, int(cap_s))) if cap_s.isdigit() else None
+                status = _read_sysfs(os.path.join(pdir, "status")).lower()
+                _add(kind, model, pct, status == "charging")
+        except OSError:
+            pass
+
+    results.sort(key=lambda x: (0 if x["kind"] == "mouse" else 1, x["device"].lower()))
+    return results

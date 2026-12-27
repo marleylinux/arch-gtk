@@ -90,6 +90,22 @@ def set_default_app_for_category(mimes: list[str], app_id: str) -> tuple[bool, s
 # ── XDG Autostart Management ───────────────────────────────────────────────────
 
 
+def _current_desktops() -> set[str]:
+    raw = os.environ.get("XDG_CURRENT_DESKTOP") or ""
+    return {tok.strip().lower() for tok in raw.split(":") if tok.strip()}
+
+
+def _desktop_matches_session(only_show_in: str, not_show_in: str, desktops: set[str]) -> bool:
+    """Evaluate XDG OnlyShowIn / NotShowIn against XDG_CURRENT_DESKTOP."""
+    only_list = [d.strip().lower() for d in only_show_in.split(";") if d.strip()]
+    if only_list and not (desktops & set(only_list)):
+        return False
+    not_list = [d.strip().lower() for d in not_show_in.split(";") if d.strip()]
+    if not_list and (desktops & set(not_list)):
+        return False
+    return True
+
+
 def _parse_desktop_file(path: str, allow_override: bool = False) -> dict | None:
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     cp.optionxform = str
@@ -104,6 +120,8 @@ def _parse_desktop_file(path: str, allow_override: bool = False) -> dict | None:
     exec_cmd = (sec.get("Exec") or "").strip()
     hidden = (sec.get("Hidden") or "").strip().lower() == "true"
     gnome_en = (sec.get("X-GNOME-Autostart-enabled") or "true").strip().lower() != "false"
+    only_show_in = (sec.get("OnlyShowIn") or "").strip()
+    not_show_in = (sec.get("NotShowIn") or "").strip()
     enabled = (not hidden) and gnome_en
     if not name and not exec_cmd:
         if not allow_override:
@@ -116,6 +134,8 @@ def _parse_desktop_file(path: str, allow_override: bool = False) -> dict | None:
             "exec": "",
             "icon": "",
             "enabled": enabled,
+            "only_show_in": only_show_in,
+            "not_show_in": not_show_in,
             "override_only": True,
         }
     return {
@@ -126,6 +146,8 @@ def _parse_desktop_file(path: str, allow_override: bool = False) -> dict | None:
         "exec": exec_cmd,
         "icon": (sec.get("Icon") or "application-x-executable-symbolic").strip(),
         "enabled": enabled,
+        "only_show_in": only_show_in,
+        "not_show_in": not_show_in,
         "override_only": False,
     }
 
@@ -133,6 +155,7 @@ def _parse_desktop_file(path: str, allow_override: bool = False) -> dict | None:
 def get_startup_apps() -> list[dict]:
     """Merge /etc/xdg/autostart and ~/.config/autostart per the XDG Autostart spec."""
     entries: dict[str, dict] = {}
+    desktops = _current_desktops()
 
     if os.path.isdir(SYS_AUTOSTART_DIR):
         try:
@@ -140,7 +163,9 @@ def get_startup_apps() -> list[dict]:
                 if not fn.endswith(".desktop"):
                     continue
                 parsed = _parse_desktop_file(os.path.join(SYS_AUTOSTART_DIR, fn))
-                if parsed:
+                if parsed and _desktop_matches_session(
+                    parsed["only_show_in"], parsed["not_show_in"], desktops
+                ):
                     parsed["is_system"] = True
                     entries[fn] = parsed
         except OSError:
@@ -158,9 +183,13 @@ def get_startup_apps() -> list[dict]:
                     if fn in entries:
                         entries[fn]["enabled"] = parsed["enabled"]
                         entries[fn]["path"] = parsed["path"]
-                else:
+                elif _desktop_matches_session(
+                    parsed["only_show_in"], parsed["not_show_in"], desktops
+                ):
                     parsed["is_system"] = fn in entries
                     entries[fn] = parsed
+                else:
+                    entries.pop(fn, None)
         except OSError:
             pass
 

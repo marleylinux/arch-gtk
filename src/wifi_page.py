@@ -21,6 +21,7 @@ class WifiPageController:
         self._busy_ssids: set[str] = set()
         self._busy_eth: set[str] = set()
         self._busy_vpns: set[str] = set()
+        self._busy_autoconnect: set[str] = set()
         self._busy_dns = False
         self._revealed_chips: set[str] = set()
         self._saved_rows: list[Gtk.Widget] = []
@@ -857,8 +858,9 @@ class WifiPageController:
             sw_auto = Gtk.Switch()
             sw_auto.set_active(prof["autoconnect"])
             sw_auto.set_valign(Gtk.Align.CENTER)
+            sw_auto.set_sensitive(prof["uuid"] not in self._busy_autoconnect)
             sw_auto.set_tooltip_text("Connect automatically")
-            sw_auto.connect("notify::active", lambda s, _sp, p=prof: self._on_autoconnect_toggled(p, s.get_active()))
+            sw_auto.connect("state-set", self._on_autoconnect_toggled, prof)
             row.add_suffix(sw_auto)
 
             btn_forget = Gtk.Button(icon_name="user-trash-symbolic")
@@ -1079,17 +1081,28 @@ class WifiPageController:
         self.app._show_toast(f"Could not connect: {short_err}")
         return False
 
-    def _on_autoconnect_toggled(self, prof: dict, enabled: bool) -> None:
+    def _on_autoconnect_toggled(self, switch: Gtk.Switch, enabled: bool, prof: dict) -> bool:
         if self._updating:
-            return
+            return False
+        uuid = prof["uuid"]
+        if uuid in self._busy_autoconnect:
+            return True
+        self._busy_autoconnect.add(uuid)
+        switch.set_sensitive(False)
 
         def worker():
-            ok, err = wifi.set_autoconnect(prof["uuid"], enabled)
-            if not ok:
-                GLib.idle_add(self.app._show_toast, f"Failed to update auto-connect: {err}")
-            GLib.idle_add(self.refresh_async, False)
+            ok, err = wifi.set_autoconnect(uuid, enabled)
+            GLib.idle_add(self._on_autoconnect_done, uuid, ok, err)
 
         threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _on_autoconnect_done(self, uuid: str, ok: bool, err: str) -> bool:
+        self._busy_autoconnect.discard(uuid)
+        if not ok:
+            self.app._show_toast(f"Failed to update auto-connect: {err}")
+        self.refresh_async(rescan=False)
+        return False
 
     def _confirm_forget(self, prof: dict) -> None:
         dialog = Adw.AlertDialog.new(

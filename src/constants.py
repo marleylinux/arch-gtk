@@ -4,7 +4,7 @@ import threading
 
 APP_ID = "com.marley.arch-gtk"
 APP_NAME = "arch-gtk"
-APP_VER = "1.0.3"
+APP_VER = "1.0.4"
 REPO_URL = "https://github.com/marleylinux/arch-gtk"
 ISSUE_URL = f"{REPO_URL}/issues"
 
@@ -192,6 +192,22 @@ def remove_managed_config(
         return False, False, str(e)
 
 
+DEFAULT_TRAY_ITEMS: dict[str, str] = {
+    "headset_battery": "off",
+    "kbm_battery": "off",
+    "cpu_telemetry": "menu",
+    "gpu_telemetry": "menu",
+    "npu_telemetry": "off",
+    "ram_telemetry": "menu",
+    "disk_usage": "off",
+    "power_profile": "off",
+    "vpn_status": "off",
+    "audio_mute": "menu",
+    "arch_updates": "off",
+    "reboot_updates": "off",
+}
+
+
 def make_default_ui_settings() -> dict:
     return {
         "theme": "default",
@@ -202,6 +218,12 @@ def make_default_ui_settings() -> dict:
         "show_palette": True,
         "audio_over_amplification": False,
         "clock_24h": True,
+        "night_light_temp": 4500,
+        "tray_enabled": False,
+        "tray_icon_style": "color",
+        "tray_click_action": "quick_panel",
+        "tray_low_battery_notify": True,
+        "tray_items": dict(DEFAULT_TRAY_ITEMS),
         "sidebar_expanded": [],
         "wallpaper_folder": "",
         "show_items": dict(DEFAULT_SHOW_ITEMS),

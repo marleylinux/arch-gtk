@@ -3,12 +3,14 @@ import os
 
 from gi.repository import Adw, Gdk, Gtk, Pango
 
-from constants import APP_ID, APP_VER, OVERVIEW_FIELDS, REPO_URL
+from constants import APP_ID, APP_VER, DEFAULT_TRAY_ITEMS, OVERVIEW_FIELDS, REPO_URL
+import tray
 from widgets import (
     _build_color_palette_row,
     _build_fetch_row,
     _build_monitor_card,
     _build_monitor_card_with_bar,
+    _build_reboot_banner,
     _build_section_header,
 )
 
@@ -204,6 +206,10 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     hero_center.set_center_widget(hero_center_box)
     main_box.append(hero_center)
 
+    # Kernel upgrade reboot required banner (auto-hidden when not needed)
+    app.dashboard_reboot_banner = _build_reboot_banner(app)
+    main_box.append(app.dashboard_reboot_banner)
+
     # Processor Telemetry
     main_box.append(_build_section_header("Processor Telemetry", "system-run-symbolic"))
     app.card_cpu_clock = _build_monitor_card("CPU Speed", "GHz", "system-run-symbolic", tag_text="Clock", tag_class="perf")
@@ -216,6 +222,21 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
         "CPU Driver / Gov", "", "system-run-symbolic", initial_value=f"{driver} ({gov})", tag_text="Profile", tag_class="system"
     )
     main_box.append(_make_card_grid([app.card_cpu_clock, app.card_cpu_temp, app.card_cpu_load, app.card_cpu_gov]))
+
+    # Graphics & AI Accelerators (GPU + NPU — dynamically shown when detected)
+    app.accel_section_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    app.accel_section_box.set_visible(False)
+    app.accel_section_box.append(_build_section_header("Graphics & AI Accelerators", "video-display-symbolic"))
+
+    app.card_gpu_load = _build_monitor_card_with_bar("GPU Load", "%", "video-display-symbolic", max_limit=100.0, tag_text="GPU", tag_class="live")
+    app.card_gpu_temp = _build_monitor_card("GPU Temp", "°C", "weather-clear-symbolic", tag_text="Thermal", tag_class="system")
+    app.card_gpu_vram = _build_monitor_card_with_bar("GPU VRAM", "GiB", "video-display-symbolic", max_limit=8.0, tag_text="VRAM", tag_class="perf")
+    app.card_npu_load = _build_monitor_card_with_bar("NPU Usage", "%", "applications-science-symbolic", max_limit=100.0, tag_text="NPU", tag_class="live")
+
+    app.accel_grid_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    app.accel_section_box.append(app.accel_grid_container)
+    app._accel_layout_key = None
+    main_box.append(app.accel_section_box)
 
     # Memory & Storage
     main_box.append(_build_section_header("Memory & Storage", "drive-harddisk-symbolic"))
@@ -334,6 +355,179 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     group_options.add(row_custom_host)
 
     main_box.append(group_options)
+
+    # System Tray Options
+    main_box.append(_build_section_header("System Tray", "preferences-system-notifications-symbolic"))
+
+    group_tray = Adw.PreferencesGroup()
+    group_tray.set_description(
+        "Show an arch-gtk icon in Waybar, nwg-panel, and other SNI bars. "
+        "Left-click opens the Quick Panel; right-click gives Open and Quit."
+    )
+
+    tray_enabled = bool(app.ui_settings.get("tray_enabled", False))
+    row_tray_enable = Adw.SwitchRow()
+    row_tray_enable.set_title("Close to System Tray")
+    row_tray_enable.set_subtitle(
+        "Keep arch-gtk running in the background when closed (required for tray icons). "
+        "Use `arch-gtk --minimized` to start in the tray."
+    )
+    row_tray_enable.set_icon_name("window-minimize-symbolic")
+    row_tray_enable.set_active(tray_enabled)
+    app.setting_switch_tray = row_tray_enable
+    group_tray.add(row_tray_enable)
+
+    style_labels = ["Color", "Monochrome"]
+    style_values = ["color", "mono"]
+    row_tray_style = Adw.ComboRow()
+    row_tray_style.set_title("Tray Icon Style")
+    row_tray_style.set_subtitle("Choose the color or monochrome arch-gtk icon for your bar")
+    row_tray_style.set_icon_name("preferences-desktop-appearance-symbolic")
+    row_tray_style.set_model(Gtk.StringList.new(style_labels))
+    cur_style = str(app.ui_settings.get("tray_icon_style", "color"))
+    row_tray_style.set_selected(style_values.index(cur_style) if cur_style in style_values else 0)
+    row_tray_style.set_sensitive(tray_enabled)
+
+    def on_tray_style_changed(combo, _spec):
+        if getattr(app, "_resetting", False):
+            return
+        idx = combo.get_selected()
+        if 0 <= idx < len(style_values):
+            app.ui_settings["tray_icon_style"] = style_values[idx]
+            app._save_ui_settings()
+            if getattr(app, "tray_manager", None):
+                app.tray_manager.sync_from_settings()
+
+    row_tray_style.connect("notify::selected", on_tray_style_changed)
+    app.setting_tray_style_row = row_tray_style
+    group_tray.add(row_tray_style)
+
+    click_labels = ["Quick Settings Popup", "Open Full Window"]
+    click_values = ["quick_panel", "window"]
+    row_tray_click = Adw.ComboRow()
+    row_tray_click.set_title("Tray Left-Click Action")
+    row_tray_click.set_subtitle("Open the compact Quick Panel (volume, toggles, batteries) or full window")
+    row_tray_click.set_icon_name("view-grid-symbolic")
+    row_tray_click.set_model(Gtk.StringList.new(click_labels))
+    cur_click = str(app.ui_settings.get("tray_click_action", "quick_panel"))
+    row_tray_click.set_selected(click_values.index(cur_click) if cur_click in click_values else 0)
+    row_tray_click.set_sensitive(tray_enabled)
+
+    def on_tray_click_changed(combo, _spec):
+        if getattr(app, "_resetting", False):
+            return
+        idx = combo.get_selected()
+        if 0 <= idx < len(click_values):
+            app.ui_settings["tray_click_action"] = click_values[idx]
+            app._save_ui_settings()
+
+    row_tray_click.connect("notify::selected", on_tray_click_changed)
+    app.setting_tray_click_row = row_tray_click
+    group_tray.add(row_tray_click)
+
+    row_low_bat = Adw.SwitchRow()
+    row_low_bat.set_title("Low-Battery Desktop Alerts")
+    row_low_bat.set_subtitle("Send a notification when wireless headset, mouse, or keyboard drops to ≤ 20%")
+    row_low_bat.set_icon_name("battery-low-symbolic")
+    row_low_bat.set_active(bool(app.ui_settings.get("tray_low_battery_notify", True)))
+    row_low_bat.set_sensitive(tray_enabled)
+
+    def on_low_bat_toggled(switch_row, _spec):
+        if getattr(app, "_resetting", False):
+            return
+        app.ui_settings["tray_low_battery_notify"] = switch_row.get_active()
+        app._save_ui_settings()
+
+    row_low_bat.connect("notify::active", on_low_bat_toggled)
+    app.setting_tray_lowbat_row = row_low_bat
+    group_tray.add(row_low_bat)
+
+    mode_labels = ["In Quick Panel", "Solo Tray Icon", "Off"]
+    mode_values = ["menu", "solo", "off"]
+    app.setting_tray_rows = {}
+
+    row_bulk = Adw.ActionRow()
+    row_bulk.set_title("Set All Tray Items")
+    row_bulk.set_subtitle("Apply one mode to every tray item below")
+    row_bulk.set_icon_name("object-select-symbolic")
+    row_bulk.set_sensitive(tray_enabled)
+
+    bulk_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    bulk_box.set_valign(Gtk.Align.CENTER)
+
+    def _set_all_tray_mode(target_mode: str) -> None:
+        idx = mode_values.index(target_mode)
+        app._resetting = True
+        try:
+            items_cfg = app.ui_settings.setdefault("tray_items", {})
+            for item_key, combo in app.setting_tray_rows.items():
+                items_cfg[item_key] = target_mode
+                combo.set_selected(idx)
+            app._save_ui_settings()
+        finally:
+            app._resetting = False
+        if getattr(app, "tray_manager", None):
+            app.tray_manager.sync_from_settings()
+        if hasattr(app, "_show_toast"):
+            app._show_toast(f"All tray items set to {mode_labels[idx]}")
+
+    for btn_lbl, m_val in (("Quick Panel", "menu"), ("Solo", "solo"), ("Off", "off")):
+        b = Gtk.Button(label=btn_lbl)
+        b.add_css_class("filter-pill")
+        b.connect("clicked", lambda _b, mv=m_val: _set_all_tray_mode(mv))
+        bulk_box.append(b)
+
+    row_bulk.add_suffix(bulk_box)
+    app.setting_tray_bulk_row = row_bulk
+    group_tray.add(row_bulk)
+
+    for key, title, subtitle, icon_name in tray.TRAY_ITEM_DEFS:
+        row_t = Adw.ComboRow()
+        row_t.set_title(title)
+        row_t.set_subtitle(subtitle)
+        row_t.set_icon_name(icon_name)
+        row_t.set_model(Gtk.StringList.new(mode_labels))
+        cur_mode = (app.ui_settings.get("tray_items") or {}).get(key, DEFAULT_TRAY_ITEMS.get(key, "off"))
+        row_t.set_selected(mode_values.index(cur_mode) if cur_mode in mode_values else 2)
+        row_t.set_sensitive(tray_enabled)
+
+        def on_tray_item_changed(combo, _spec, item_key=key):
+            if getattr(app, "_resetting", False):
+                return
+            idx = combo.get_selected()
+            if 0 <= idx < len(mode_values):
+                app.ui_settings.setdefault("tray_items", {})[item_key] = mode_values[idx]
+                app._save_ui_settings()
+                if getattr(app, "tray_manager", None):
+                    app.tray_manager.sync_from_settings()
+
+        row_t.connect("notify::selected", on_tray_item_changed)
+        app.setting_tray_rows[key] = row_t
+        group_tray.add(row_t)
+
+    def on_tray_enabled_toggled(switch_row, _spec):
+        if getattr(app, "_resetting", False):
+            return
+        active = switch_row.get_active()
+        app.ui_settings["tray_enabled"] = active
+        app._save_ui_settings()
+        for r in app.setting_tray_rows.values():
+            r.set_sensitive(active)
+        if getattr(app, "setting_tray_style_row", None):
+            app.setting_tray_style_row.set_sensitive(active)
+        if getattr(app, "setting_tray_click_row", None):
+            app.setting_tray_click_row.set_sensitive(active)
+        if getattr(app, "setting_tray_lowbat_row", None):
+            app.setting_tray_lowbat_row.set_sensitive(active)
+        if getattr(app, "setting_tray_bulk_row", None):
+            app.setting_tray_bulk_row.set_sensitive(active)
+        if getattr(app, "tray_manager", None):
+            app.tray_manager.sync_from_settings()
+        if hasattr(app, "_show_toast"):
+            app._show_toast("System tray enabled (close hides to tray)" if active else "System tray disabled")
+
+    row_tray_enable.connect("notify::active", on_tray_enabled_toggled)
+    main_box.append(group_tray)
 
     # Overview Layout Options
     main_box.append(_build_section_header("System Info Layout", "preferences-desktop-appearance-symbolic"))

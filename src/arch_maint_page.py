@@ -4,8 +4,9 @@ import threading
 from gi.repository import Adw, Gdk, GLib, GObject, Gtk, Pango
 
 import arch_maint
+import backend
 import pkg_install
-from widgets import _build_monitor_card, _build_section_header
+from widgets import _build_monitor_card, _build_reboot_banner, _build_section_header
 
 MAX_VISIBLE_UPDATES = 100
 
@@ -114,6 +115,10 @@ class ArchMaintPageController:
         hero_mid.append(text_box)
         hero_center.set_center_widget(hero_mid)
         main_box.append(hero_center)
+
+        # Kernel upgrade reboot required banner (auto-hidden when not needed)
+        self.reboot_banner = _build_reboot_banner(self.app)
+        main_box.append(self.reboot_banner)
 
         # 4 Glassmorphic Summary Cards (2x2 Grid)
         grid = Gtk.Grid()
@@ -560,6 +565,9 @@ class ArchMaintPageController:
 
         helper_txt = f" • {helper}" if helper else ""
         self.hero_badge.set_label(f"{total} Packages{helper_txt}")
+
+        if getattr(self, "reboot_banner", None):
+            self.reboot_banner.update_reboot_state(*backend.get_reboot_required())
 
         # Summary cards
         self.card_packages._val_lbl.set_text(str(total))
