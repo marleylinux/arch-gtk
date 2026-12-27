@@ -464,7 +464,7 @@ class ArchGtkApp(Adw.Application):
                 proc_count = backend.get_process_count()
                 gov_drv = backend.get_cpu_governor_driver()
                 gpu_info = backend.get_gpu_telemetry()
-                npu_info = backend.get_npu_telemetry()
+                npu_info = backend.get_npu_telemetry(consumer="dashboard")
                 reboot_info = backend.get_reboot_required()
                 snap = {
                     "clocks": clocks,
@@ -757,9 +757,10 @@ class ArchGtkApp(Adw.Application):
 
         extra_rules = []
         if color != "default" and accent:
+            accent_fg = palette.get("accent_fg", "#ffffff")
             root_vars.extend([
                 f"--accent-bg-color: {accent};",
-                "--accent-fg-color: #ffffff;",
+                f"--accent-fg-color: {accent_fg};",
                 "--accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab));",
             ])
             extra_rules.extend([
@@ -783,7 +784,7 @@ class ArchGtkApp(Adw.Application):
         page = self.view_stack.get_visible_child_name() if hasattr(self, "view_stack") else None
         if page == "audio" and self.audio_controller:
             self._show_toast("Refreshing audio devices…")
-            self.audio_controller.refresh_async()
+            self.audio_controller.refresh_async(force_peripherals=True)
             return
         if page == "wifi" and self.wifi_controller:
             self._show_toast("Refreshing network connections…")

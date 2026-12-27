@@ -386,7 +386,7 @@ def get_firewall_state() -> dict:
     }
 
 
-def _pkexec_run(args: list[str], timeout: float = 90.0) -> tuple[bool, str]:
+def _pkexec_run(args: list[str], timeout: float = 90.0, return_stdout: bool = False) -> tuple[bool, str]:
     if not shutil.which("pkexec"):
         return False, "pkexec (polkit) is required to modify firewall settings."
     ok, out = _run_cmd(["pkexec", *args], timeout=timeout)
@@ -394,7 +394,7 @@ def _pkexec_run(args: list[str], timeout: float = 90.0) -> tuple[bool, str]:
         if "dismissed" in out.lower() or "not authorized" in out.lower():
             return False, "Authentication cancelled"
         return False, out or "Firewall command failed"
-    return True, ""
+    return True, (out if return_stdout else "")
 
 
 def set_firewall_enabled(backend: str, enabled: bool) -> tuple[bool, str]:
@@ -422,7 +422,10 @@ def add_firewall_rule(backend: str, action: str, port_or_service: str, proto: st
         return False, err
 
     if backend == "ufw":
-        return _pkexec_run(["ufw", action, spec])
+        return _pkexec_run(
+            ["sh", "-c", 'ufw "$@" >/dev/null && ufw status numbered', "_", action, spec],
+            return_stdout=True,
+        )
 
     if backend == "firewalld":
         if action != "allow":
@@ -458,16 +461,15 @@ def delete_firewall_rule(backend: str, rule: dict) -> tuple[bool, str]:
         raw_nums = rule.get("rule_nums")
         if isinstance(raw_nums, list) and raw_nums:
             nums = sorted({int(n) for n in raw_nums if int(n) > 0}, reverse=True)
-            if len(nums) == 1:
-                return _pkexec_run(["ufw", "--force", "delete", str(nums[0])])
             if nums:
                 return _pkexec_run(
                     [
                         "sh", "-c",
-                        'for n in "$@"; do ufw --force delete "$n" || exit 1; done',
+                        'for n in "$@"; do ufw --force delete "$n" >/dev/null || exit 1; done; ufw status numbered',
                         "_",
                         *[str(n) for n in nums],
-                    ]
+                    ],
+                    return_stdout=True,
                 )
 
         direction = str(rule.get("direction") or "in").strip().lower()
@@ -477,12 +479,17 @@ def delete_firewall_rule(backend: str, rule: dict) -> tuple[bool, str]:
         proto = str(rule.get("proto") or "any").strip().lower()
         if source and source != "Anywhere":
             if port and port.lower() != "anywhere":
-                cmd = ["ufw", "--force", "delete", action, *dir_args, "from", source, "to", "any", "port", port]
+                cmd = ["--force", "delete", action, *dir_args, "from", source, "to", "any", "port", port]
                 if proto in ("tcp", "udp"):
                     cmd.extend(["proto", proto])
-                return _pkexec_run(cmd)
-            return _pkexec_run(["ufw", "--force", "delete", action, *dir_args, "from", source])
-        return _pkexec_run(["ufw", "--force", "delete", action, *dir_args, spec])
+            else:
+                cmd = ["--force", "delete", action, *dir_args, "from", source]
+        else:
+            cmd = ["--force", "delete", action, *dir_args, spec]
+        return _pkexec_run(
+            ["sh", "-c", 'ufw "$@" >/dev/null && ufw status numbered', "_", *cmd],
+            return_stdout=True,
+        )
 
     if backend == "firewalld":
         ok_act, out_act = _run_cmd(["systemctl", "is-active", "firewalld"], timeout=3.0)

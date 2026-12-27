@@ -606,16 +606,14 @@ class DisplaysPageController:
             return
         temp = max(2500, min(6500, int(round(scale.get_value() / 100.0) * 100)))
         self.nl_badge.set_text(f"{temp}K" if self.nl_switch.get_active() else "Off")
-        self.app.ui_settings["night_light_temp"] = temp
-        self.app._save_ui_settings()
-        if not self.nl_switch.get_active():
-            return
         if self._nl_timer is not None:
             GLib.source_remove(self._nl_timer)
         self._nl_timer = GLib.timeout_add(120, self._flush_night_light_temp, temp)
 
     def _flush_night_light_temp(self, temp: int) -> bool:
         self._nl_timer = None
+        self.app.ui_settings["night_light_temp"] = temp
+        self.app._save_ui_settings()
         if self.nl_switch.get_active():
             self._apply_night_light_async(True, temp)
         return False
@@ -1364,9 +1362,6 @@ class DisplaysPageController:
         if self._nl_timer is not None:
             GLib.source_remove(self._nl_timer)
             self._nl_timer = None
-        if self._brightness_timer is not None:
-            GLib.source_remove(self._brightness_timer)
-            self._brightness_timer = None
         self._cancel_revert_timer()
         # If a revert thread is already mid-flight (e.g. window closed during countdown), wait for it
         rev_t = getattr(self, "_revert_thread", None)

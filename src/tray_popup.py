@@ -109,8 +109,8 @@ class QuickTrayPopup:
         self.btn_mute_out.connect("clicked", self._on_mute_out_clicked)
         vol_row.append(self.btn_mute_out)
 
-        adj = Gtk.Adjustment(value=50, lower=0, upper=100, step_increment=2, page_increment=10)
-        self.vol_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj)
+        self.vol_adj = Gtk.Adjustment(value=50, lower=0, upper=100, step_increment=2, page_increment=10)
+        self.vol_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.vol_adj)
         self.vol_scale.set_hexpand(True)
         self.vol_scale.set_draw_value(False)
         self.vol_scale.set_round_digits(0)
@@ -290,14 +290,18 @@ class QuickTrayPopup:
                 self._source_name = aud.get("source_name", "")
                 self._sink_muted = bool(aud.get("sink_muted", False))
                 self._source_muted = bool(aud.get("source_muted", False))
+                allow_overamp = bool(self.app.ui_settings.get("audio_over_amplification", False))
+                max_vol = 150 if allow_overamp else 100
+                self.vol_adj.set_upper(max_vol)
                 vol = int(aud.get("sink_volume", 50))
-                self.vol_scale.set_value(max(0, min(100, vol)))
+                self.vol_scale.set_value(max(0, min(max_vol, vol)))
                 self.vol_lbl.set_text("Muted" if self._sink_muted else f"{vol}%")
                 self.btn_mute_out.set_icon_name(
                     "audio-volume-muted-symbolic" if self._sink_muted else "audio-volume-high-symbolic"
                 )
                 self.out_name_lbl.set_text(aud.get("sink_desc") or "Output Device")
 
+                self.btn_mute_mic.set_visible(bool(self._source_name))
                 self.btn_mute_mic.set_active(self._source_muted)
                 self.mic_icon.set_from_icon_name(
                     "microphone-sensitivity-muted-symbolic" if self._source_muted else "audio-input-microphone-symbolic"
@@ -346,17 +350,25 @@ class QuickTrayPopup:
             while child := self.telem_grid.get_first_child():
                 self.telem_grid.remove(child)
             chips: list[Gtk.Widget] = []
-            if _in_panel("cpu_telemetry") and data.get("cpu_temp") is not None:
-                c = f"CPU {data['cpu_temp']:.0f}°C"
-                if data.get("cpu_pct") is not None:
-                    c = f"CPU {data['cpu_pct']:.0f}% · {data['cpu_temp']:.0f}°C"
-                chips.append(self._make_telem_chip(c))
+            if _in_panel("cpu_telemetry"):
+                cpu_t = data.get("cpu_temp")
+                cpu_p = data.get("cpu_pct")
+                if cpu_t is not None and cpu_p is not None:
+                    chips.append(self._make_telem_chip(f"CPU {cpu_p:.0f}% · {cpu_t:.0f}°C"))
+                elif cpu_t is not None:
+                    chips.append(self._make_telem_chip(f"CPU {cpu_t:.0f}°C"))
+                elif cpu_p is not None:
+                    chips.append(self._make_telem_chip(f"CPU {cpu_p:.0f}%"))
             gpu = data.get("gpu") if _in_panel("gpu_telemetry") else None
-            if gpu and gpu.get("temp_c") is not None:
-                g = f"GPU {gpu['temp_c']:.0f}°C"
-                if gpu.get("usage_pct") is not None:
-                    g = f"GPU {gpu['usage_pct']:.0f}% · {gpu['temp_c']:.0f}°C"
-                chips.append(self._make_telem_chip(g))
+            if gpu:
+                gt = gpu.get("temp_c")
+                gp = gpu.get("usage_pct")
+                if gt is not None and gp is not None:
+                    chips.append(self._make_telem_chip(f"GPU {gp:.0f}% · {gt:.0f}°C"))
+                elif gt is not None:
+                    chips.append(self._make_telem_chip(f"GPU {gt:.0f}°C"))
+                elif gp is not None:
+                    chips.append(self._make_telem_chip(f"GPU {gp:.0f}%"))
             npu = data.get("npu") if _in_panel("npu_telemetry") else None
             if npu:
                 chips.append(self._make_telem_chip(f"NPU {npu['usage_pct']:.0f}%"))
@@ -435,7 +447,7 @@ class QuickTrayPopup:
         if self._updating or not self._sink_name:
             return
         val = int(round(scale.get_value()))
-        self.vol_lbl.set_text(f"{val}%")
+        self.vol_lbl.set_text("Muted" if self._sink_muted else f"{val}%")
         if self._vol_timer is not None:
             GLib.source_remove(self._vol_timer)
         self._vol_timer = GLib.timeout_add(60, self._flush_vol, val)
@@ -444,7 +456,8 @@ class QuickTrayPopup:
         self._vol_timer = None
         sink = self._sink_name
         if sink:
-            threading.Thread(target=audio.set_sink_volume, args=(sink, val, False), daemon=True).start()
+            allow_overamp = bool(self.app.ui_settings.get("audio_over_amplification", False))
+            threading.Thread(target=audio.set_sink_volume, args=(sink, val, allow_overamp), daemon=True).start()
         return False
 
     def _on_mute_out_clicked(self, _btn) -> None:
@@ -470,7 +483,10 @@ class QuickTrayPopup:
     def _on_nl_toggled(self, btn: Gtk.ToggleButton) -> None:
         if self._updating:
             return
-        self.tray._toggle_night_light()
+        target = btn.get_active()
+        temp = int(self.app.ui_settings.get("night_light_temp", 4500))
+        self.nl_lbl.set_text(f"Night {temp}K" if target else "Night Light")
+        self.tray._toggle_night_light(target)
 
     def _on_vpn_toggled(self, btn: Gtk.ToggleButton) -> None:
         if self._updating or not self._vpn_uuid:

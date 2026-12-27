@@ -316,6 +316,12 @@ window.arch-gtk-win {
     font-variant-numeric: tabular-nums;
 }
 
+.battery-pill.low {
+    background-color: color-mix(in srgb, var(--semantic-red) 14%, transparent);
+    color: var(--semantic-red);
+    border-color: color-mix(in srgb, var(--semantic-red) 38%, transparent);
+}
+
 .info-chip {
     background-color: color-mix(in srgb, var(--window-fg-color) 5%, transparent);
     color: color-mix(in srgb, var(--window-fg-color) 75%, transparent);

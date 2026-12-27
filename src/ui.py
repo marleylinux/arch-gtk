@@ -587,6 +587,26 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         elif name == "arch" and getattr(app, "arch_controller", None):
             app.arch_controller.refresh_async(check_updates=False)
 
+    def on_win_visible_changed(w, _pspec):
+        cur = view_stack.get_visible_child_name()
+        if not w.get_visible():
+            if getattr(app, "bluetooth_controller", None):
+                app.bluetooth_controller.on_tab_left()
+            if getattr(app, "audio_controller", None):
+                app.audio_controller.on_tab_left()
+            if getattr(app, "datetime_controller", None):
+                app.datetime_controller.on_tab_left()
+        else:
+            if cur in ("dashboard", "overview") and getattr(app, "prev_total", 0.0) > 0.0:
+                app._on_telemetry_tick(force=True)
+            elif cur == "audio" and getattr(app, "audio_controller", None):
+                app.audio_controller.on_tab_entered()
+            elif cur == "bluetooth" and getattr(app, "bluetooth_controller", None):
+                app.bluetooth_controller.on_tab_entered()
+            elif cur == "datetime" and getattr(app, "datetime_controller", None):
+                app.datetime_controller.on_tab_entered()
+
+    win.connect("notify::visible", on_win_visible_changed)
     view_stack.connect("notify::visible-child-name", update_header_title)
     _select_page("dashboard")
     update_header_title(view_stack, None)

@@ -107,8 +107,21 @@ def _clean_layout(raw: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "", str(raw or "us")).lower() or "us"
 
 
+_HYPR_LUA_CACHE: bool | None = None
+
+
 def _is_hyprland_lua() -> bool:
-    return os.path.isfile(os.path.expanduser("~/.config/hypr/hyprland.lua"))
+    """Detect Hyprland Lua config mode (hyprland.lua, or Hyprland 0.56+ live eval fallback)."""
+    global _HYPR_LUA_CACHE
+    hypr_dir = os.path.expanduser("~/.config/hypr")
+    if os.path.isfile(os.path.join(hypr_dir, "hyprland.lua")):
+        return True
+    if os.path.isfile(os.path.join(hypr_dir, "hyprland.conf")):
+        return False
+    if _HYPR_LUA_CACHE is None:
+        ok, out = _run_cmd(["hyprctl", "eval", "return 1"], timeout=2.0)
+        _HYPR_LUA_CACHE = bool(ok and out.strip().lower() == "ok")
+    return _HYPR_LUA_CACHE
 
 
 def _is_proc_running(proc_name: str) -> bool:

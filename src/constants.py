@@ -4,7 +4,7 @@ import threading
 
 APP_ID = "com.marley.arch-gtk"
 APP_NAME = "arch-gtk"
-APP_VER = "1.0.4"
+APP_VER = "1.0.5"
 REPO_URL = "https://github.com/marleylinux/arch-gtk"
 ISSUE_URL = f"{REPO_URL}/issues"
 
@@ -53,6 +53,7 @@ THEME_PALETTES = {
     },
     "geforce": {
         "accent": "#76ff03",
+        "accent_fg": "#0b1400",
         "cpu_fg": "#00e5ff",
         "cpu_bg": "rgba(0, 229, 255, 0.12)",
         "gpu_fg": "#ff4081",

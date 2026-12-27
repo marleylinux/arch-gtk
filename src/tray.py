@@ -640,6 +640,7 @@ class TrayManager:
         self._watcher_id: int = 0
         self._poll_timer_id: int | None = None
         self._polling = False
+        self._pending_poll = False
         self._active = False
         self._held = False
 
@@ -760,9 +761,13 @@ class TrayManager:
         return True
 
     def _trigger_poll(self) -> None:
-        if not self._active or self._polling:
+        if not self._active:
+            return
+        if self._polling:
+            self._pending_poll = True
             return
         self._polling = True
+        self._pending_poll = False
 
         modes = {k: self._get_item_mode(k) for k, _, _, _ in TRAY_ITEM_DEFS}
         popup_open = bool(self._quick_popup and self._quick_popup.win and self._quick_popup.win.get_visible())
@@ -788,7 +793,7 @@ class TrayManager:
                 if modes["gpu_telemetry"] != "off" or popup_open:
                     data["gpu"] = backend.get_gpu_telemetry()
                 if modes["npu_telemetry"] != "off" or popup_open:
-                    data["npu"] = backend.get_npu_telemetry()
+                    data["npu"] = backend.get_npu_telemetry(consumer="tray")
                 if modes["ram_telemetry"] != "off" or popup_open:
                     mem_info, _ = backend.get_memory_and_swap_info()
                     data["ram"] = mem_info  # (used_gb, total_gb, pct)
@@ -799,7 +804,7 @@ class TrayManager:
                     data["power_profiles"] = ps.get("profiles") or {}
                 if modes["vpn_status"] != "off" or popup_open:
                     ws = wifi.get_wifi_state(rescan=False)
-                    data["vpns"] = ws.get("vpns") or []
+                    data["vpns"] = ws.get("vpn_connections") or []
                 if modes["audio_mute"] != "off" or popup_open:
                     ast = audio.get_audio_state()
                     if ast.get("available"):
@@ -834,12 +839,16 @@ class TrayManager:
     def _on_poll_done(self, data: dict) -> bool:
         self._polling = False
         if not self._active:
+            self._pending_poll = False
             return False
         self._last_data = data
         self._check_low_battery_notifications(data)
         self._apply_snapshot(data)
         if self._quick_popup and self._quick_popup.win and self._quick_popup.win.get_visible():
             self._quick_popup.update_data(data)
+        if self._pending_poll:
+            self._pending_poll = False
+            self._trigger_poll()
         return False
 
     def _check_low_battery_notifications(self, data: dict) -> None:
@@ -891,15 +900,19 @@ class TrayManager:
             return
         win.set_visible(True)
         win.present()
-        if tab_name and hasattr(self.app, "view_stack") and self.app.view_stack:
-            self.app.view_stack.set_visible_child_name(tab_name)
+        if tab_name:
+            if hasattr(self.app, "select_page") and callable(self.app.select_page):
+                self.app.select_page(tab_name)
+            elif hasattr(self.app, "view_stack") and self.app.view_stack:
+                self.app.view_stack.set_visible_child_name(tab_name)
 
-    def _toggle_night_light(self) -> None:
+    def _toggle_night_light(self, target_state: bool | None = None) -> None:
         nl = self._last_data.get("night_light") or {}
         if not nl.get("available"):
             self._open_tab("displays")
             return
-        new_state = not bool(nl.get("active"))
+        new_state = (not bool(nl.get("active"))) if target_state is None else bool(target_state)
+        nl["active"] = new_state  # Optimistic update to prevent double-click races
         temp = int(self.app.ui_settings.get("night_light_temp", 4500))
         backend_name = nl.get("backend")
 
@@ -1022,7 +1035,8 @@ class TrayManager:
                 txt = (f"{lvl}%" if not chg else f"{lvl}⚡") if lvl is not None else "⚡"
                 desired_solo["headset"] = {
                     "title": hs.get("device", "Headset"),
-                    "tab": "sound",
+                    "tab": "audio",
+                    "icon": "audio-headset-symbolic",
                     "pixmap": _render_badge_pixmap(txt, _battery_color(lvl, chg), sub_text="HS", fill_pct=lvl),
                     "tip_title": hs.get("device", "Headset"),
                     "tip_body": f"Battery: {lvl}%" + (" (Charging)" if chg else "") if lvl is not None else "Charging",
@@ -1041,6 +1055,7 @@ class TrayManager:
                 desired_solo[skey] = {
                     "title": kb.get("device", kind.title()),
                     "tab": "input",
+                    "icon": "input-mouse-symbolic" if kind == "mouse" else "input-keyboard-symbolic",
                     "pixmap": _render_badge_pixmap(txt, _battery_color(lvl, chg), sub_text=sub, fill_pct=lvl),
                     "tip_title": kb.get("device", kind.title()),
                     "tip_body": f"Battery: {lvl}%" + (" (Charging)" if chg else "") if lvl is not None else "Charging",
@@ -1062,6 +1077,7 @@ class TrayManager:
                 desired_solo["cpu"] = {
                     "title": "CPU",
                     "tab": "dashboard",
+                    "icon": "system-run-symbolic",
                     "pixmap": _render_badge_pixmap(val_txt, col, sub_text="CPU"),
                     "tip_title": "CPU Telemetry",
                     "tip_body": " · ".join(tip_parts),
@@ -1086,6 +1102,7 @@ class TrayManager:
                 desired_solo["gpu"] = {
                     "title": "GPU",
                     "tab": "dashboard",
+                    "icon": "video-display-symbolic",
                     "pixmap": _render_badge_pixmap(val_txt, col, sub_text="GPU"),
                     "tip_title": gpu.get("name", "GPU Telemetry"),
                     "tip_body": " · ".join(tip_parts),
@@ -1099,6 +1116,7 @@ class TrayManager:
                 desired_solo["npu"] = {
                     "title": "NPU",
                     "tab": "dashboard",
+                    "icon": "applications-science-symbolic",
                     "pixmap": _render_badge_pixmap(f"{np:.0f}%", col, sub_text="NPU"),
                     "tip_title": npu.get("name", "NPU"),
                     "tip_body": f"Usage: {np:.1f}% ({npu.get('driver', '')})",
@@ -1114,6 +1132,7 @@ class TrayManager:
                 desired_solo["ram"] = {
                     "title": "RAM",
                     "tab": "dashboard",
+                    "icon": "drive-harddisk-symbolic",
                     "pixmap": _render_badge_pixmap(f"{rpct:.0f}%", col, sub_text="RAM"),
                     "tip_title": "Memory Usage",
                     "tip_body": f"{used_g:.1f} / {tot_g:.1f} GiB ({rpct:.0f}%)",
@@ -1129,6 +1148,7 @@ class TrayManager:
                 desired_solo["disk"] = {
                     "title": "Disk (/)",
                     "tab": "storage",
+                    "icon": "drive-harddisk-solidstate-symbolic",
                     "pixmap": _render_badge_pixmap(f"{dpct:.0f}%", col, sub_text="DSK"),
                     "tip_title": "Root Disk Space",
                     "tip_body": f"{used_d:.0f} / {tot_d:.0f} GiB ({dpct:.0f}%)",
@@ -1146,6 +1166,7 @@ class TrayManager:
                 desired_solo["power"] = {
                     "title": "Power Profile",
                     "tab": "power",
+                    "icon": "power-profile-balanced-symbolic",
                     "pixmap": _render_badge_pixmap(short, col, sub_text="PWR"),
                     "tip_title": "Power Profile",
                     "tip_body": f"Active: {act.replace('-', ' ').title()}",
@@ -1159,6 +1180,7 @@ class TrayManager:
                 desired_solo["vpn"] = {
                     "title": "VPN",
                     "tab": "wifi",
+                    "icon": "network-vpn-symbolic",
                     "pixmap": _render_badge_pixmap("ON" if act_v else "OFF", col, sub_text="VPN"),
                     "tip_title": "VPN Status",
                     "tip_body": f"Connected: {act_v['name']}" if act_v else "Disconnected",
@@ -1173,7 +1195,8 @@ class TrayManager:
                 col = (1.00, 0.27, 0.23) if (out_m or mic_m) else (0.30, 0.79, 0.94)
                 desired_solo["audio"] = {
                     "title": "Audio",
-                    "tab": "sound",
+                    "tab": "audio",
+                    "icon": "audio-volume-muted-symbolic" if out_m else "audio-volume-high-symbolic",
                     "pixmap": _render_badge_pixmap(txt, col, sub_text="VOL"),
                     "tip_title": aud.get("sink_desc", "Audio"),
                     "tip_body": f"Output: {'Muted' if out_m else str(aud.get('sink_volume', 50)) + '%'} · Mic: {'Muted' if mic_m else 'On'}",
@@ -1185,6 +1208,7 @@ class TrayManager:
                 desired_solo["updates"] = {
                     "title": "Arch Updates",
                     "tab": "arch",
+                    "icon": "software-update-available-symbolic",
                     "pixmap": _render_badge_pixmap(str(min(999, upd_n)), (1.00, 0.80, 0.04), sub_text="PKG"),
                     "tip_title": "Pending Arch Updates",
                     "tip_body": f"{upd_n} official pacman updates available",
@@ -1196,6 +1220,7 @@ class TrayManager:
                 desired_solo["reboot"] = {
                     "title": "Reboot Required",
                     "tab": "arch",
+                    "icon": "system-reboot-symbolic",
                     "pixmap": _render_badge_pixmap("!", (1.00, 0.27, 0.23), sub_text="RBT"),
                     "tip_title": "Reboot Required",
                     "tip_body": f"Kernel upgraded ({reb[1]} → {reb[2]})" if reb[2] else "Restart to load new kernel modules",
@@ -1208,8 +1233,10 @@ class TrayManager:
 
         # Create or update desired solo icons (pure status badges: hover tooltip only, no click/context menu)
         for skey, spec in desired_solo.items():
+            fb_icon = spec.get("icon", "computer-symbolic")
             if skey in self._solo_icons:
                 self._solo_icons[skey].update(
+                    icon_name=fb_icon,
                     pixmap=spec["pixmap"],
                     tooltip_title=spec["tip_title"],
                     tooltip_body=spec["tip_body"],
@@ -1219,7 +1246,7 @@ class TrayManager:
                     bus=self._bus,
                     key=skey,
                     title=spec["title"],
-                    icon_name="computer-symbolic",
+                    icon_name=fb_icon,
                     on_activate=None,
                     menu_items=None,
                     pixmap=spec["pixmap"],

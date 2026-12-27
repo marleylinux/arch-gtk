@@ -9,6 +9,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import threading
 import time
 
 log = logging.getLogger(__name__)
@@ -1055,6 +1056,7 @@ _AMDXDNA_SENSOR_FMT = "<64sIIII64s16sbB6x"
 _AMDXDNA_SENSOR_SIZE = struct.calcsize(_AMDXDNA_SENSOR_FMT)  # 168 bytes
 
 _npu_state: dict[str, dict] = {}
+_npu_lock = threading.Lock()
 
 
 def _amd_pmf_has_bound_device() -> bool | None:
@@ -1120,12 +1122,13 @@ def _query_amdxdna_sensors(dev_node: str) -> tuple[float | None, float | None] |
 
 
 def _read_delta_pct(state_key: str, field: str, current_val: float, scale_per_sec: float, now: float) -> float:
-    """Compute a 0..100% duty cycle from a monotonic counter delta."""
-    st = _npu_state.setdefault(state_key, {})
-    prev_val = st.get(f"{field}_val")
-    prev_ts = st.get(f"{field}_ts")
-    st[f"{field}_val"] = current_val
-    st[f"{field}_ts"] = now
+    """Compute a 0..100% duty cycle from a monotonic counter delta (thread-safe per consumer)."""
+    with _npu_lock:
+        st = _npu_state.setdefault(state_key, {})
+        prev_val = st.get(f"{field}_val")
+        prev_ts = st.get(f"{field}_ts")
+        st[f"{field}_val"] = current_val
+        st[f"{field}_ts"] = now
     if prev_val is None or prev_ts is None or now <= prev_ts:
         return 0.0
     dt = now - prev_ts
@@ -1147,8 +1150,11 @@ def _parse_load_value(raw: str) -> float | None:
         return None
 
 
-def get_npu_telemetry() -> dict | None:
+def get_npu_telemetry(consumer: str = "default") -> dict | None:
     """Collect live NPU utilization percentage across Linux NPU architectures.
+
+    `consumer` isolates counter-delta baselines so concurrent pollers (e.g. Dashboard
+    at 2s and System Tray at 20s) do not reset each other's sampling windows.
 
     Supports:
       - Intel NPU (intel_vpu / ivpu): sysfs npu_busy_time_us delta
@@ -1214,7 +1220,8 @@ def get_npu_telemetry() -> dict | None:
                     freq_mhz = int(round(fv))
                     break
 
-            state_key = f"accel:{acc}"
+            state_key = f"accel:{acc}:{consumer}"
+            cap_key = f"accel:{acc}:caps"
 
             # Method A: Direct microsecond busy counter (Intel intel_vpu / ivpu, Linux 6.11+)
             for busy_file in ("npu_busy_time_us", "busy_time_us", "vpu_busy_time_us"):
@@ -1247,8 +1254,9 @@ def get_npu_telemetry() -> dict | None:
 
             # Method C: AMD amdxdna hardware column utilization via QUERY_SENSORS (when amd-pmf is bound)
             if driver == "amdxdna":
-                st = _npu_state.setdefault(state_key, {})
-                sensors_ok = st.get("amdxdna_sensors")
+                with _npu_lock:
+                    st = _npu_state.setdefault(cap_key, {})
+                    sensors_ok = st.get("amdxdna_sensors")
                 pm_status = _read_text(os.path.join(dev_dir, "power", "runtime_status"))
                 if sensors_ok is True and pm_status == "suspended":
                     return {
@@ -1264,12 +1272,14 @@ def get_npu_telemetry() -> dict | None:
                     if pmf_bound is False:
                         # amd-pmf is loaded without a bound ACPI PMF device -> QUERY_SENSORS returns ENODEV.
                         # Skip the ioctl so we never wake the NPU from runtime suspend.
-                        st["amdxdna_sensors"] = False
+                        with _npu_lock:
+                            _npu_state.setdefault(cap_key, {})["amdxdna_sensors"] = False
                         sensors_ok = False
                     else:
                         res = _query_amdxdna_sensors(f"/dev/accel/{acc}")
                         if res is not None:
-                            st["amdxdna_sensors"] = True
+                            with _npu_lock:
+                                _npu_state.setdefault(cap_key, {})["amdxdna_sensors"] = True
                             return {
                                 "name": name,
                                 "driver": driver,
@@ -1278,7 +1288,8 @@ def get_npu_telemetry() -> dict | None:
                                 "power_w": res[1],
                                 "freq_mhz": freq_mhz,
                             }
-                        st["amdxdna_sensors"] = False
+                        with _npu_lock:
+                            _npu_state.setdefault(cap_key, {})["amdxdna_sensors"] = False
                         sensors_ok = False
                 elif sensors_ok is True:
                     res = _query_amdxdna_sensors(f"/dev/accel/{acc}")

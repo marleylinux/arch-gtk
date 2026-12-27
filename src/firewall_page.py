@@ -483,7 +483,15 @@ class FirewallPageController:
     def _on_action_done(self, ok_msg: str, ok: bool, err: str, state: dict) -> bool:
         self._set_busy(False)
         if ok:
-            self._unlocked_ufw_rules = None
+            if (
+                state.get("backend") == "ufw"
+                and state.get("rules_unreadable")
+                and isinstance(err, str)
+                and "Status:" in err
+            ):
+                self._unlocked_ufw_rules = firewall.parse_ufw_status_numbered(err)
+            else:
+                self._unlocked_ufw_rules = None
         self.app._show_toast(ok_msg if ok else (err or "Firewall update failed"))
         self._apply_state(state)
         return False

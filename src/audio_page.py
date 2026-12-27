@@ -431,21 +431,31 @@ class AudioPageController:
 
     # ── Async State Refresh ────────────────────────────────────────────────────
 
-    def refresh_async(self) -> None:
+    def refresh_async(self, force_peripherals: bool = False) -> None:
         if self._refreshing:
             self._pending_refresh = True
             return
         self._refreshing = True
         self._pending_refresh = False
 
+        now = time.monotonic()
+        last_ts = getattr(self, "_last_periph_poll_ts", 0.0)
+        poll_periph = force_peripherals or (now - last_ts) >= 20.0
+        cached_recs = getattr(self, "_last_companion_recs", None)
+        cached_hs = getattr(self, "_last_headsets", [])
+
         def worker():
             try:
                 state = audio.get_audio_state()
-                recs = peripherals.get_recommendations_for_tab("sound")
-                headsets = audio.get_headset_battery()
+                if poll_periph:
+                    recs = peripherals.get_recommendations_for_tab("sound")
+                    headsets = audio.get_headset_battery()
+                else:
+                    recs = cached_recs
+                    headsets = cached_hs
             except Exception as e:
-                state, recs, headsets = {"available": False, "error": str(e)}, [], []
-            GLib.idle_add(self._apply_state, state, recs, headsets)
+                state, recs, headsets = {"available": False, "error": str(e)}, cached_recs, cached_hs
+            GLib.idle_add(self._apply_state, state, recs, headsets, poll_periph)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -454,9 +464,13 @@ class AudioPageController:
         state: dict,
         recs: list[dict] | None = None,
         headsets: list[dict] | None = None,
+        polled_periph: bool = False,
     ) -> bool:
         self._refreshing = False
         self._state = state
+        if polled_periph:
+            self._last_periph_poll_ts = time.monotonic()
+            self._last_headsets = headsets or []
 
         if not state.get("available"):
             self._mic_meter.stop()
@@ -1102,7 +1116,7 @@ class AudioPageController:
 
     def on_tab_entered(self) -> None:
         self._is_visible_tab = True
-        self.refresh_async()
+        self.refresh_async(force_peripherals=True)
         self._sync_mic_meter(self._active_source())
 
     def on_tab_left(self) -> None:
