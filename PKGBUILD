@@ -27,7 +27,7 @@ optdepends=(
   'python-cairo: Solo system tray status badges'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/marleylinux/arch-gtk/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('d8a6bcc5beceb69bdf24ad73ef3090249df987a42a7c627c27e6c3a17dae106a')
+sha256sums=('bae1c80f52ba0277c1179a0d22c037c263f3453d5df882560a11d93f6b675614')
 
 package() {
   cd "$srcdir/$pkgname-$pkgver"
