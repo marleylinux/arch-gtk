@@ -131,7 +131,9 @@ class WifiPageController:
         # ── Wired (Ethernet) Section ───────────────────────────────────────────
         self.eth_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.eth_section.set_visible(False)
-        self.eth_section.append(_build_section_header("Wired (Ethernet)", "network-wired-symbolic"))
+        eth_hdr = _build_section_header("Wired (Ethernet)", "network-wired-symbolic")
+        eth_hdr.set_margin_top(20)
+        self.eth_section.append(eth_hdr)
 
         self.eth_cards_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.eth_section.append(self.eth_cards_box)
@@ -146,7 +148,9 @@ class WifiPageController:
         # ── DNS & VPN Section ──────────────────────────────────────────────────
         self.dns_vpn_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.dns_vpn_section.set_visible(False)
-        self.dns_vpn_section.append(_build_section_header("DNS & VPN", "network-vpn-symbolic"))
+        dns_hdr = _build_section_header("DNS & VPN", "network-vpn-symbolic")
+        dns_hdr.set_margin_top(20)
+        self.dns_vpn_section.append(dns_hdr)
 
         grp_dns = Adw.PreferencesGroup()
         self.row_dns = Adw.ComboRow()
@@ -176,7 +180,9 @@ class WifiPageController:
 
         # ── Wi-Fi Section ──────────────────────────────────────────────────────
         self.wifi_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.wifi_section.append(_build_section_header("Wi-Fi", "network-wireless-symbolic"))
+        wifi_hdr = _build_section_header("Wi-Fi", "network-wireless-symbolic")
+        wifi_hdr.set_margin_top(20)
+        self.wifi_section.append(wifi_hdr)
 
         grp_radio = Adw.PreferencesGroup()
         self.row_radio = Adw.SwitchRow()
@@ -212,11 +218,14 @@ class WifiPageController:
 
         icon_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         icon_box.add_css_class("audio-app-icon-box")
+        icon_box.set_hexpand(False)
+        icon_box.set_halign(Gtk.Align.START)
         icon_box.set_valign(Gtk.Align.CENTER)
         self.active_icon = Gtk.Image.new_from_icon_name("network-wireless-signal-excellent-symbolic")
         self.active_icon.set_pixel_size(20)
         self.active_icon.set_hexpand(True)
         self.active_icon.set_halign(Gtk.Align.CENTER)
+        self.active_icon.set_valign(Gtk.Align.CENTER)
         icon_box.append(self.active_icon)
         top.append(icon_box)
 
@@ -257,13 +266,17 @@ class WifiPageController:
 
         # Visible Networks Header + Actions
         net_hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        net_hdr_box.set_margin_top(20)
+        net_hdr_box.set_margin_bottom(10)
         net_hdr = _build_section_header("Visible Networks", "network-wireless-symbolic")
+        net_hdr.set_margin_top(0)
+        net_hdr.set_margin_bottom(0)
+        net_hdr.set_valign(Gtk.Align.CENTER)
         net_hdr.set_hexpand(True)
         net_hdr_box.append(net_hdr)
 
         actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        actions_box.set_valign(Gtk.Align.END)
-        actions_box.set_margin_bottom(10)
+        actions_box.set_valign(Gtk.Align.CENTER)
 
         self.scan_spinner = Gtk.Spinner()
         self.scan_spinner.set_valign(Gtk.Align.CENTER)
@@ -468,26 +481,29 @@ class WifiPageController:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             card.add_css_class("audio-volume-card")
 
-            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            top = Gtk.CenterBox()
             top.set_valign(Gtk.Align.CENTER)
 
             icon_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
             icon_box.add_css_class("audio-app-icon-box")
+            icon_box.set_hexpand(False)
+            icon_box.set_halign(Gtk.Align.START)
             icon_box.set_valign(Gtk.Align.CENTER)
             ic = Gtk.Image.new_from_icon_name("network-wired-symbolic")
             ic.set_pixel_size(20)
             ic.set_hexpand(True)
             ic.set_halign(Gtk.Align.CENTER)
+            ic.set_valign(Gtk.Align.CENTER)
             icon_box.append(ic)
-            top.append(icon_box)
+            top.set_start_widget(icon_box)
 
             info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            info_col.set_hexpand(True)
+            info_col.set_halign(Gtk.Align.CENTER)
             info_col.set_valign(Gtk.Align.CENTER)
 
             title = Gtk.Label(label=eth["connection"] or eth["device"])
             title.add_css_class("audio-device-title")
-            title.set_halign(Gtk.Align.START)
+            title.set_halign(Gtk.Align.CENTER)
             title.set_ellipsize(Pango.EllipsizeMode.END)
             info_col.append(title)
 
@@ -496,29 +512,33 @@ class WifiPageController:
                 meta += f" • {eth['speed']}"
             sub = Gtk.Label(label=meta)
             sub.add_css_class("audio-device-subtitle")
-            sub.set_halign(Gtk.Align.START)
+            sub.set_halign(Gtk.Align.CENTER)
             info_col.append(sub)
-            top.append(info_col)
+            top.set_center_widget(info_col)
+
+            end_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            end_box.set_valign(Gtk.Align.CENTER)
 
             badge = Gtk.Label(label="Connected")
             badge.add_css_class("connected-pill")
             badge.set_valign(Gtk.Align.CENTER)
-            top.append(badge)
+            end_box.append(badge)
 
             dev = eth["device"]
             if dev in self._busy_eth:
                 sp = Gtk.Spinner()
                 sp.start()
                 sp.set_valign(Gtk.Align.CENTER)
-                top.append(sp)
+                end_box.append(sp)
             else:
                 btn_disc = Gtk.Button(label="Disconnect")
                 btn_disc.add_css_class("pill")
                 btn_disc.add_css_class("net-action-btn")
                 btn_disc.set_valign(Gtk.Align.CENTER)
                 btn_disc.connect("clicked", lambda _b, d=dev: self._on_eth_disconnect(d))
-                top.append(btn_disc)
+                end_box.append(btn_disc)
 
+            top.set_end_widget(end_box)
             card.append(top)
 
             details = eth.get("details", {})
@@ -804,7 +824,7 @@ class WifiPageController:
 
             if net["secured"]:
                 lock_icon = Gtk.Image.new_from_icon_name("channel-secure-symbolic")
-                lock_icon.add_css_class("dim-label")
+                lock_icon.add_css_class("dimmed")
                 lock_icon.set_valign(Gtk.Align.CENTER)
                 lock_icon.set_tooltip_text(net["security"])
                 row.add_suffix(lock_icon)

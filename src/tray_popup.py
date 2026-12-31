@@ -103,8 +103,7 @@ class QuickTrayPopup:
 
         vol_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.btn_mute_out = Gtk.Button(icon_name="audio-volume-high-symbolic")
-        self.btn_mute_out.add_css_class("flat")
-        self.btn_mute_out.add_css_class("circular")
+        self.btn_mute_out.add_css_class("audio-mute-btn")
         self.btn_mute_out.set_tooltip_text("Mute / Unmute Output")
         self.btn_mute_out.connect("clicked", self._on_mute_out_clicked)
         vol_row.append(self.btn_mute_out)
@@ -209,7 +208,7 @@ class QuickTrayPopup:
 
         empty_ic = Gtk.Image.new_from_icon_name("preferences-system-symbolic")
         empty_ic.set_pixel_size(24)
-        empty_ic.add_css_class("dim-label")
+        empty_ic.add_css_class("dimmed")
         self.empty_box.append(empty_ic)
 
         empty_title = Gtk.Label(label="No Quick Panel items enabled")
@@ -217,7 +216,7 @@ class QuickTrayPopup:
         self.empty_box.append(empty_title)
 
         empty_sub = Gtk.Label(label="Add items to show here in Settings → System Tray.")
-        empty_sub.add_css_class("dim-label")
+        empty_sub.add_css_class("dimmed")
         empty_sub.set_wrap(True)
         empty_sub.set_justify(Gtk.Justification.CENTER)
         self.empty_box.append(empty_sub)
@@ -296,10 +295,8 @@ class QuickTrayPopup:
                 vol = int(aud.get("sink_volume", 50))
                 if self._vol_timer is None:
                     self.vol_scale.set_value(max(0, min(max_vol, vol)))
-                    self.vol_lbl.set_text("Muted" if self._sink_muted else f"{vol}%")
-                self.btn_mute_out.set_icon_name(
-                    "audio-volume-muted-symbolic" if self._sink_muted else "audio-volume-high-symbolic"
-                )
+                    self._sync_vol_badge(vol, self._sink_muted)
+                self._sync_mute_btn(self._sink_muted)
                 self.out_name_lbl.set_text(aud.get("sink_desc") or "Output Device")
 
                 self.btn_mute_mic.set_visible(bool(self._source_name))
@@ -444,11 +441,29 @@ class QuickTrayPopup:
 
     # ── Interactive Controls ───────────────────────────────────────────────────
 
+    def _sync_vol_badge(self, vol: int, muted: bool) -> None:
+        self.vol_lbl.set_text("Muted" if muted else f"{vol}%")
+        self.vol_lbl.remove_css_class("muted")
+        self.vol_lbl.remove_css_class("overamp")
+        if muted:
+            self.vol_lbl.add_css_class("muted")
+        elif vol > 100:
+            self.vol_lbl.add_css_class("overamp")
+
+    def _sync_mute_btn(self, muted: bool) -> None:
+        self.btn_mute_out.set_icon_name(
+            "audio-volume-muted-symbolic" if muted else "audio-volume-high-symbolic"
+        )
+        if muted:
+            self.btn_mute_out.add_css_class("muted")
+        else:
+            self.btn_mute_out.remove_css_class("muted")
+
     def _on_vol_changed(self, scale: Gtk.Scale) -> None:
         if self._updating or not self._sink_name:
             return
         val = int(round(scale.get_value()))
-        self.vol_lbl.set_text("Muted" if self._sink_muted else f"{val}%")
+        self._sync_vol_badge(val, self._sink_muted)
         if self._vol_timer is not None:
             GLib.source_remove(self._vol_timer)
         self._vol_timer = GLib.timeout_add(60, self._flush_vol, val)
@@ -466,8 +481,8 @@ class QuickTrayPopup:
             return
         new_m = not self._sink_muted
         self._sink_muted = new_m
-        self.btn_mute_out.set_icon_name("audio-volume-muted-symbolic" if new_m else "audio-volume-high-symbolic")
-        self.vol_lbl.set_text("Muted" if new_m else f"{int(round(self.vol_scale.get_value()))}%")
+        self._sync_mute_btn(new_m)
+        self._sync_vol_badge(int(round(self.vol_scale.get_value())), new_m)
         threading.Thread(target=audio.set_sink_mute, args=(self._sink_name, new_m), daemon=True).start()
 
     def _on_mute_mic_toggled(self, btn: Gtk.ToggleButton) -> None:

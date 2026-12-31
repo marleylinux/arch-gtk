@@ -11,7 +11,7 @@ This supersedes my older `fetch-gtk` app (all the live telemetry and system over
 ## What it does
 
 - **Dashboard & System Info**: Live CPU speeds, temps, load, governor, GPU load/temp/VRAM (AMD, Intel, NVIDIA), NPU usage % (AMD XDNA, Intel NPU, Rockchip, ARM devfreq), RAM, swap, disk, network traffic, kernel upgrade reboot banner, plus a fastfetch style overview you can copy as text or save as a PNG
-- **Internet**: Ethernet, Wi-Fi, DNS presets (or custom), WireGuard/VPN, and Tailscale via NetworkManager. Sensitive stuff like your IP, gateway, DNS, and MAC is hidden by default and shows when you click it
+- **Internet**: Ethernet, WiFi, DNS presets (or custom), WireGuard/VPN, and Tailscale via NetworkManager. Sensitive stuff like your IP, gateway, DNS, and MAC is hidden by default and shows when you click it
 - **Bluetooth**: Native BlueZ controls with auto scanning, battery levels, pairing passkeys, and connect/disconnect/forget
 - **Firewall**: Toggle `ufw` or `firewalld`, check default policies, and add or remove port and service rules
 - **Displays**: Monitor layout preview, resolution, refresh rate, scale, rotation, VRR, Night Light color temperature (`hyprsunset`, `wlsunset`, `gammastep`), laptop brightness, a 15 second auto revert prompt so you don't lock yourself out, and an option to save across reboots
@@ -28,8 +28,8 @@ This supersedes my older `fetch-gtk` app (all the live telemetry and system over
 - **Arch Updates**: Separate official (`checkupdates` + `sudo pacman -Syu`) and AUR (`yay`/`paru`) checks, Pacman mirrorlist manager (add, remove, move mirrors to the top, or run `reflector`), cache cleanup (`paccache -rk3`), orphan removal, `.pacnew`/`.pacsave` finder, and recent pacman logs
 - **Missing tools**: If an optional tool isn't installed (like `ufw`, `reflector`, `hyprpaper`/`awww`/`swaybg`, `power-profiles-daemon`/`tuned`, or `udisks2`), the app gives you a button to install it in your terminal instead of just showing a dead screen
 - **Hardware companion hints**: Automatically spots connected brand peripherals (Logitech, Corsair, SteelSeries, HyperX, Razer, ASUS ROG, Keychron, AIO coolers) and suggests the one best Linux tool for that device (`headsetcontrol`, `piper`, `solaar`, `openlinkhub`, `ckb-next`, `openrgb`, `coolercontrol`, `asusctl`/`rog-control-center`), or shows a quiet checkmark if it's already installed
-- **System Tray & Quick Panel**: Optional close-to-tray mode (`arch-gtk --minimized`) for Waybar, nwg-panel, and other SNI bars, with a GNOME-style Quick Settings popup on left-click (volume slider, mic/output mute, Night Light, power profiles, VPN, live batteries, and telemetry), optional solo status badges, and low-battery desktop alerts
-- **Accent colors**: Same switchable themes as `Ryzenadj-gtk` and `cpupower-gtk` (Adwaita Default, Ryzen Red, DLSS Green, 14nm+++ Blue, Archbtw Blue, Saints Purple, Noctua Brown)
+- **System Tray & Quick Panel**: Optional close to tray mode (`arch-gtk --minimized`) for Waybar, nwg-panel, and other SNI bars, with a GNOME style Quick Settings popup on left click (volume slider, mic/output mute, Night Light, power profiles, VPN, live batteries, and telemetry), optional solo status badges, and low battery desktop alerts
+- **Accent colors**: Same switchable themes as my other GTK4 apps (Adwaita Default, Ryzen Red, DLSS Green, 14nm+++ Blue, Archbtw Blue, Saints Purple, Noctua Brown)
 
 ## How it handles your configs
 
@@ -56,7 +56,7 @@ Just a heads up: I personally run Hyprland, so that's the only WM I test live. I
 
 Required:
 - Python 3.11+
-- `gtk4` (>= 4.16) + `libadwaita` (>= 1.6) + `python-gobject`
+- `gtk4` >= 4.16 + `libadwaita` >= 1.6 + `python-gobject`
 - `libpulse` (`pactl`, `paplay`, `parec`, works with PipeWire via `pipewire-pulse` or PulseAudio)
 
 Optional (only install what you actually use, the app will offer to install anything missing):
@@ -73,6 +73,7 @@ Optional (only install what you actually use, the app will offer to install anyt
 - `reflector` (Mirrorlist ranking on Arch Updates tab)
 - `hyprsunset`, `wlsunset`, or `gammastep` (Night Light color temperature on Displays tab)
 - `python-cairo` (Solo status badges in the System Tray)
+- `nvidia-utils` (NVIDIA GPU load, temperature, VRAM, and power telemetry)
 
 ## Install
 
@@ -129,5 +130,5 @@ GPL-3.0
 
 ### Check out my other repos:
 
-| [<img src="https://raw.githubusercontent.com/marleylinux/cpupower-gtk/main/src/assets/com.marley.cpupower-gtk.png" width="48" height="48" /><br/>cpupower-gtk](https://github.com/marleylinux/cpupower-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/Ryzenadj-gtk/main/src/assets/com.marley.ryzenadj-gtk.png" width="48" height="48" /><br/>Ryzenadj-gtk](https://github.com/marleylinux/Ryzenadj-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/FastFlowLM-gtk/main/src/assets/com.marley.FastFlowLM-gtk.png" width="48" height="48" /><br/>FastFlowLM-gtk](https://github.com/marleylinux/FastFlowLM-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/arch-gtk/main/src/assets/com.marley.arch-gtk.png" width="48" height="48" /><br/>arch-gtk](https://github.com/marleylinux/arch-gtk) |
-|---|---|---|---|
+| [<img src="https://raw.githubusercontent.com/marleylinux/cpupower-gtk/main/src/assets/com.marley.cpupower-gtk.png" width="48" height="48" /><br/>cpupower-gtk](https://github.com/marleylinux/cpupower-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/Ryzenadj-gtk/main/src/assets/com.marley.ryzenadj-gtk.png" width="48" height="48" /><br/>Ryzenadj-gtk](https://github.com/marleylinux/Ryzenadj-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/FastFlowLM-gtk/main/src/assets/com.marley.FastFlowLM-gtk.png" width="48" height="48" /><br/>FastFlowLM-gtk](https://github.com/marleylinux/FastFlowLM-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/arch-gtk/main/src/assets/com.marley.arch-gtk.png" width="48" height="48" /><br/>arch-gtk](https://github.com/marleylinux/arch-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/bar-gtk/main/src/assets/com.marley.bar-gtk.png" width="48" height="48" /><br/>bar-gtk](https://github.com/marleylinux/bar-gtk) | [<img src="https://raw.githubusercontent.com/marleylinux/launcher-gtk/main/src/assets/com.marley.launcher-gtk.png" width="48" height="48" /><br/>launcher-gtk](https://github.com/marleylinux/launcher-gtk) |
+|---|---|---|---|---|---|

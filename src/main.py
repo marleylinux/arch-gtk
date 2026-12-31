@@ -85,7 +85,8 @@ class ArchGtkApp(Adw.Application):
         self._load_ui_settings()
 
     def _load_ui_settings(self) -> None:
-        self.ui_config_path = os.path.expanduser("~/.config/arch-gtk/ui.json")
+        cfg_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        self.ui_config_path = os.path.join(cfg_root, "arch-gtk", "ui.json")
 
         if os.path.exists(self.ui_config_path):
             try:
@@ -761,15 +762,24 @@ class ArchGtkApp(Adw.Application):
             f"--cpu-badge-bg: {palette['cpu_bg']};",
             f"--gpu-badge-fg: {palette['gpu_fg']};",
             f"--gpu-badge-bg: {palette['gpu_bg']};",
+            f"--thermal-badge-fg: {palette['thermal_fg']};",
+            f"--thermal-badge-bg: {palette['thermal_bg']};",
+            f"--voltage-badge-fg: {palette['voltage_fg']};",
+            f"--voltage-badge-bg: {palette['voltage_bg']};",
+            f"--live-badge-fg: {palette['live_fg']};",
+            f"--live-badge-bg: {palette['live_bg']};",
+            f"--memory-badge-fg: {palette['memory_fg']};",
+            f"--memory-badge-bg: {palette['memory_bg']};",
         ]
 
         extra_rules = []
         if color != "default" and accent:
             accent_fg = palette.get("accent_fg", "#ffffff")
+            accent_text = palette.get("accent_text") or accent
             root_vars.extend([
                 f"--accent-bg-color: {accent};",
                 f"--accent-fg-color: {accent_fg};",
-                "--accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab));",
+                f"--accent-color: {accent_text};",
             ])
             extra_rules.extend([
                 ".suggested-action { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }",

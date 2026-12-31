@@ -156,7 +156,9 @@ class BluetoothPageController:
         main_box.append(self.active_container)
 
         # My Devices (Paired / Connected)
-        self.active_container.append(_build_section_header("My Devices", "audio-headphones-symbolic"))
+        my_hdr = _build_section_header("My Devices", "audio-headphones-symbolic")
+        my_hdr.set_margin_top(20)
+        self.active_container.append(my_hdr)
         grp_paired = Adw.PreferencesGroup()
         self.paired_listbox = Gtk.ListBox()
         self.paired_listbox.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -166,13 +168,17 @@ class BluetoothPageController:
 
         # Nearby Devices (Discovery)
         nearby_hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        nearby_hdr_box.set_margin_top(20)
+        nearby_hdr_box.set_margin_bottom(10)
         nearby_hdr = _build_section_header("Nearby Devices", "system-search-symbolic")
+        nearby_hdr.set_margin_top(0)
+        nearby_hdr.set_margin_bottom(0)
+        nearby_hdr.set_valign(Gtk.Align.CENTER)
         nearby_hdr.set_hexpand(True)
         nearby_hdr_box.append(nearby_hdr)
 
         scan_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        scan_actions.set_valign(Gtk.Align.END)
-        scan_actions.set_margin_bottom(10)
+        scan_actions.set_valign(Gtk.Align.CENTER)
 
         self.scan_spinner = Gtk.Spinner()
         self.scan_spinner.set_valign(Gtk.Align.CENTER)

@@ -17,7 +17,7 @@ def _bar_class(fraction: float) -> str:
 
 
 def _build_section_header(title: str, icon_name: str) -> Gtk.Box:
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
     box.add_css_class("section-title-box")
 
     icon = Gtk.Image.new_from_icon_name(icon_name)
@@ -294,7 +294,7 @@ def _build_reboot_banner(app) -> Gtk.Box:
     text_box.append(title_lbl)
 
     desc_lbl = Gtk.Label(label="A kernel upgrade has been installed. Restart to load the new kernel modules.")
-    desc_lbl.add_css_class("dim-label")
+    desc_lbl.add_css_class("dimmed")
     desc_lbl.set_halign(Gtk.Align.START)
     desc_lbl.set_xalign(0.0)
     desc_lbl.set_wrap(True)

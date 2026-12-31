@@ -19,11 +19,16 @@ from users_page import UsersPageController
 from wallpaper_page import WallpaperPageController
 from wifi_page import WifiPageController
 
-# Top-level quick items (always visible, ungrouped) — 100% unique symbolic icons
+# Top level quick items (always visible, ungrouped) with unique symbolic icons
 TOP_NAV_ITEMS: list[tuple[str, str, str, str]] = [
-    ("dashboard", "Dashboard", "view-grid-symbolic", "dashboard cpu gpu ram swap memory temp telemetry live monitor"),
+    ("dashboard", "Dashboard", "view-grid-symbolic", "dashboard cpu gpu npu ram swap memory temp telemetry live monitor"),
     ("overview", "System Info", "computer-symbolic", "system info about fetch neofetch fastfetch kernel os host specs"),
 ]
+
+SETTINGS_KEYWORDS = (
+    "settings preferences reset factory refresh rate accent theme color about "
+    "tray quick panel minimized notifications battery"
+)
 
 # Collapsible sidebar categories: (category_title, category_icon, [(page_id, label, icon, keywords)])
 # Every single icon across top items, categories, children, and pinned Settings is unique.
@@ -39,9 +44,9 @@ SIDEBAR_CATEGORIES: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
     ),
     (
         "Devices",
-        "audio-card-symbolic",
+        "video-display-symbolic",
         [
-            ("displays", "Displays", "preferences-desktop-display-symbolic", "displays monitors screen resolution refresh hz scale rotation vrr brightness backlight"),
+            ("displays", "Displays", "preferences-desktop-display-symbolic", "displays monitors screen resolution refresh hz scale rotation vrr brightness backlight night light hyprsunset wlsunset gammastep"),
             ("audio", "Sound", "audio-speakers-symbolic", "sound audio volume speaker mic microphone pipewire pulseaudio overamp mute"),
             ("input", "Mouse & Keyboard", "input-mouse-symbolic", "mouse keyboard input touchpad sensitivity dpi accel flat scroll layout repeat"),
             ("storage", "Storage", "drive-harddisk-symbolic", "storage drives disks ssd nvme usb mount eject trash trim fstrim space"),
@@ -49,11 +54,11 @@ SIDEBAR_CATEGORIES: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
     ),
     (
         "Personalize",
-        "applications-graphics-symbolic",
+        "preferences-color-symbolic",
         [
             ("wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic", "wallpaper background image picture hyprpaper swww awww swaybg desktop"),
-            ("appearance", "Themes", "preferences-desktop-appearance-symbolic", "themes appearance gtk icons cursor font dark light scaling"),
-            ("apps", "Apps & Startup", "application-x-executable-symbolic", "apps default browser files editor startup autostart login"),
+            ("appearance", "Themes", "color-select-symbolic", "themes appearance gtk icons cursor font dark light scaling"),
+            ("apps", "Apps & Startup", "view-app-grid-symbolic", "apps default browser files editor startup autostart login"),
         ],
     ),
     (
@@ -372,6 +377,9 @@ def build_main_window(app) -> Adw.ApplicationWindow:
             else:
                 info["header_btn"].remove_css_class("has-active")
 
+        if split_view.get_collapsed():
+            split_view.set_show_sidebar(False)
+
     btn_settings.connect("clicked", lambda _b: _select_page("settings"))
 
     # Live keyword search across top items + collapsible categories
@@ -405,8 +413,7 @@ def build_main_window(app) -> Adw.ApplicationWindow:
                 info["wrap"].set_visible(True)
                 _set_category_expanded(cname, info["user_expanded"], persist=False)
 
-        settings_kw = "settings preferences reset factory refresh rate accent theme color about"
-        settings_match = (not tokens) or all(t in settings_kw for t in tokens)
+        settings_match = (not tokens) or all(t in SETTINGS_KEYWORDS for t in tokens)
         if settings_match and tokens:
             any_visible = True
             btn_settings.add_css_class("search-match")
@@ -427,8 +434,7 @@ def build_main_window(app) -> Adw.ApplicationWindow:
                     _set_category_expanded(parent, True, persist=True)
                 _select_page(page_id)
                 return
-        settings_kw = "settings preferences reset factory refresh rate accent theme color about"
-        if all(t in settings_kw for t in tokens):
+        if all(t in SETTINGS_KEYWORDS for t in tokens):
             _select_page("settings")
             return
 
@@ -617,6 +623,10 @@ def build_main_window(app) -> Adw.ApplicationWindow:
     toast_overlay.set_child(split_view)
     win.set_content(toast_overlay)
     app.toast_overlay = toast_overlay
+
+    bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
+    bp.add_setter(split_view, "collapsed", True)
+    win.add_breakpoint(bp)
 
     # Main Application Menu
     gmenu = Gio.Menu.new()

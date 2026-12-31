@@ -212,14 +212,14 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
 
     # Processor Telemetry
     main_box.append(_build_section_header("Processor Telemetry", "system-run-symbolic"))
-    app.card_cpu_clock = _build_monitor_card("CPU Speed", "GHz", "system-run-symbolic", tag_text="Clock", tag_class="perf")
-    app.card_cpu_temp = _build_monitor_card("CPU Temp", "°C", "weather-clear-symbolic", tag_text="Thermal", tag_class="system")
+    app.card_cpu_clock = _build_monitor_card("CPU Speed", "GHz", "system-run-symbolic", tag_text="Clock", tag_class="cpu")
+    app.card_cpu_temp = _build_monitor_card("CPU Temp", "°C", "weather-clear-symbolic", tag_text="Thermal", tag_class="thermal")
     app.card_cpu_load = _build_monitor_card_with_bar("CPU Load", "%", "system-run-symbolic", max_limit=100.0, tag_text="Usage", tag_class="live")
 
     gov = app.current_stats.get("cpu_governor", "Unknown")
     driver = app.current_stats.get("cpu_driver", "Unknown")
     app.card_cpu_gov = _build_monitor_card(
-        "CPU Driver / Gov", "", "system-run-symbolic", initial_value=f"{driver} ({gov})", tag_text="Profile", tag_class="system"
+        "CPU Driver / Gov", "", "system-run-symbolic", initial_value=f"{driver} ({gov})", tag_text="Profile", tag_class="voltage"
     )
     main_box.append(_make_card_grid([app.card_cpu_clock, app.card_cpu_temp, app.card_cpu_load, app.card_cpu_gov]))
 
@@ -228,10 +228,10 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     app.accel_section_box.set_visible(False)
     app.accel_section_box.append(_build_section_header("Graphics & AI Accelerators", "video-display-symbolic"))
 
-    app.card_gpu_load = _build_monitor_card_with_bar("GPU Load", "%", "video-display-symbolic", max_limit=100.0, tag_text="GPU", tag_class="live")
-    app.card_gpu_temp = _build_monitor_card("GPU Temp", "°C", "weather-clear-symbolic", tag_text="Thermal", tag_class="system")
-    app.card_gpu_vram = _build_monitor_card_with_bar("GPU VRAM", "GiB", "video-display-symbolic", max_limit=8.0, tag_text="VRAM", tag_class="perf")
-    app.card_npu_load = _build_monitor_card_with_bar("NPU Usage", "%", "applications-science-symbolic", max_limit=100.0, tag_text="NPU", tag_class="live")
+    app.card_gpu_load = _build_monitor_card_with_bar("GPU Load", "%", "video-display-symbolic", max_limit=100.0, tag_text="GPU", tag_class="gpu")
+    app.card_gpu_temp = _build_monitor_card("GPU Temp", "°C", "weather-clear-symbolic", tag_text="Thermal", tag_class="thermal")
+    app.card_gpu_vram = _build_monitor_card_with_bar("GPU VRAM", "GiB", "video-display-symbolic", max_limit=8.0, tag_text="VRAM", tag_class="gpu")
+    app.card_npu_load = _build_monitor_card_with_bar("NPU Usage", "%", "applications-science-symbolic", max_limit=100.0, tag_text="NPU", tag_class="memory")
 
     app.accel_grid_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     app.accel_section_box.append(app.accel_grid_container)
@@ -241,19 +241,19 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     # Memory & Storage
     main_box.append(_build_section_header("Memory & Storage", "drive-harddisk-symbolic"))
     app.card_ram = _build_monitor_card_with_bar(
-        "Memory Usage", "GiB", "drive-harddisk-symbolic", max_limit=app.current_stats.get("mem_total", 16.0), tag_text="RAM", tag_class="live"
+        "Memory Usage", "GiB", "drive-harddisk-symbolic", max_limit=app.current_stats.get("mem_total", 16.0), tag_text="RAM", tag_class="memory"
     )
     app.card_swap = _build_monitor_card_with_bar(
-        "Swap Space", "GiB", "drive-harddisk-symbolic", max_limit=app.current_stats.get("swap_total", 4.0), tag_text="Swap", tag_class="energy"
+        "Swap Space", "GiB", "drive-harddisk-symbolic", max_limit=app.current_stats.get("swap_total", 4.0), tag_text="Swap", tag_class="memory"
     )
     app.card_disk = _build_monitor_card_with_bar(
-        "Disk Space (/)", "GiB", "drive-harddisk-symbolic", max_limit=app.current_stats.get("disk_total", 256.0), tag_text="Disk", tag_class="system"
+        "Disk Space (/)", "GiB", "drive-harddisk-symbolic", max_limit=app.current_stats.get("disk_total", 256.0), tag_text="Disk", tag_class="memory"
     )
 
     disks = app.current_stats.get("disks", [])
     disk_model = disks[0] if disks else "Unknown Storage"
     app.card_disk_models = _build_monitor_card(
-        "Storage Device", "", "drive-harddisk-solidstate-symbolic", initial_value=disk_model, tag_text="Hardware", tag_class="system"
+        "Storage Device", "", "drive-harddisk-solidstate-symbolic", initial_value=disk_model, tag_text="Hardware", tag_class="memory"
     )
     main_box.append(_make_card_grid([app.card_ram, app.card_swap, app.card_disk, app.card_disk_models]))
 
@@ -264,14 +264,14 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
         "Network IO", "", "network-wired-symbolic", initial_value=f"{iface}", tag_text="Traffic", tag_class="live"
     )
     app.card_battery = _build_monitor_card_with_bar(
-        "Battery Charge", "", "battery-symbolic", max_limit=100.0, tag_text="Power", tag_class="energy"
+        "Battery Charge", "", "battery-symbolic", max_limit=100.0, tag_text="Power", tag_class="voltage"
     )
     main_box.append(_make_card_grid([app.card_net_io, app.card_battery]))
 
     # System Load & Tasks
     main_box.append(_build_section_header("System Load & Tasks", "applications-system-symbolic"))
-    app.card_processes = _build_monitor_card("Active Processes", "tasks", "applications-system-symbolic", initial_value="—", tag_text="Tasks", tag_class="system")
-    app.card_load_avg = _build_monitor_card("Load Averages", "", "applications-system-symbolic", initial_value="—", tag_text="Load", tag_class="perf")
+    app.card_processes = _build_monitor_card("Active Processes", "tasks", "applications-system-symbolic", initial_value="—", tag_text="Tasks", tag_class="cpu")
+    app.card_load_avg = _build_monitor_card("Load Averages", "", "applications-system-symbolic", initial_value="—", tag_text="Load", tag_class="live")
     main_box.append(_make_card_grid([app.card_processes, app.card_load_avg]))
 
     return scrolled
@@ -483,6 +483,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
 
     for key, title, subtitle, icon_name in tray.TRAY_ITEM_DEFS:
         row_t = Adw.ComboRow()
+        row_t.set_use_markup(False)
         row_t.set_title(title)
         row_t.set_subtitle(subtitle)
         row_t.set_icon_name(icon_name)

@@ -4,12 +4,20 @@ CSS = """
 :root {
     --semantic-green: #30d158;
     --semantic-yellow: #ffd60a;
-    --semantic-red: #ff3b30;
+    --semantic-red: #ed1c24;
     --arch-sidebar-bg: color-mix(in srgb, var(--window-bg-color) 98%, var(--window-fg-color));
     --cpu-badge-fg: #4cc9f0;
-    --cpu-badge-bg: rgba(76, 201, 240, 0.12);
-    --gpu-badge-fg: #f72585;
-    --gpu-badge-bg: rgba(247, 37, 133, 0.12);
+    --cpu-badge-bg: rgba(76, 201, 240, 0.14);
+    --gpu-badge-fg: #c77dff;
+    --gpu-badge-bg: rgba(199, 125, 255, 0.14);
+    --thermal-badge-fg: #ff9f0a;
+    --thermal-badge-bg: rgba(255, 159, 10, 0.14);
+    --voltage-badge-fg: #ffd60a;
+    --voltage-badge-bg: rgba(255, 214, 10, 0.14);
+    --live-badge-fg: #30d158;
+    --live-badge-bg: rgba(48, 209, 88, 0.14);
+    --memory-badge-fg: #5ac8fa;
+    --memory-badge-bg: rgba(90, 200, 250, 0.14);
 }
 
 /* ─── Window & Background ─────────────────────────────────── */
@@ -53,7 +61,7 @@ window.arch-gtk-win {
 .fetch-title {
     font-size: 20px;
     font-weight: 900;
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     letter-spacing: -0.5px;
 }
 
@@ -65,7 +73,7 @@ window.arch-gtk-win {
 .fetch-key {
     font-size: 15px;
     font-weight: 800;
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     margin-right: 12px;
     padding: 2px 0;
 }
@@ -117,7 +125,7 @@ window.arch-gtk-win {
 }
 
 .hero-icon {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     -gtk-icon-shadow: 0 0 20px color-mix(in srgb, var(--accent-bg-color) 50%, transparent);
 }
 
@@ -132,12 +140,12 @@ window.arch-gtk-win {
 .hero-subtitle {
     font-size: 13px;
     font-weight: 700;
-    color: color-mix(in srgb, var(--window-fg-color) 45%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 62%, transparent);
 }
 
 .hero-cpu-badge {
     background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     border: 1px solid color-mix(in srgb, var(--accent-bg-color) 25%, transparent);
     border-radius: 8px;
     padding: 2px 10px;
@@ -197,7 +205,19 @@ window.arch-gtk-win {
 .filter-pill:checked {
     background-color: color-mix(in srgb, var(--accent-bg-color) 20%, transparent);
     border-color: var(--accent-bg-color);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
+}
+
+.filter-pill.suggested-action {
+    background-color: var(--accent-bg-color);
+    border-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+}
+
+.filter-pill.suggested-action:hover {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 88%, var(--window-fg-color));
+    border-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
 }
 
 .service-pill-active {
@@ -232,7 +252,7 @@ window.arch-gtk-win {
 
 .update-pill-official {
     background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     border: 1px solid color-mix(in srgb, var(--accent-bg-color) 32%, transparent);
     border-radius: 12px;
     padding: 3px 10px;
@@ -242,7 +262,7 @@ window.arch-gtk-win {
 
 .update-pill-aur {
     background-color: var(--gpu-badge-bg);
-    color: var(--gpu-badge-fg);
+    color: oklab(from var(--gpu-badge-fg) var(--standalone-color-oklab));
     border: 1px solid color-mix(in srgb, var(--gpu-badge-fg) 38%, transparent);
     border-radius: 12px;
     padding: 3px 10px;
@@ -253,6 +273,11 @@ window.arch-gtk-win {
 .log-view {
     font-size: 12px;
     background-color: color-mix(in srgb, var(--window-fg-color) 2%, transparent);
+    color: var(--window-fg-color);
+}
+
+.log-view text {
+    background-color: transparent;
     color: var(--window-fg-color);
 }
 
@@ -307,7 +332,7 @@ window.arch-gtk-win {
 
 .battery-pill {
     background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     border: 1px solid color-mix(in srgb, var(--accent-bg-color) 30%, transparent);
     border-radius: 12px;
     padding: 3px 10px;
@@ -349,7 +374,7 @@ window.arch-gtk-win {
 .info-chip-btn:hover {
     background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
     border-color: color-mix(in srgb, var(--accent-bg-color) 32%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .info-chip-btn.revealed {
@@ -377,7 +402,7 @@ window.arch-gtk-win {
 .net-action-btn:hover {
     background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
     border-color: color-mix(in srgb, var(--accent-bg-color) 35%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 /* ─── Displays Arrangement Tiles & Notice Banner ──────────── */
@@ -412,7 +437,7 @@ window.arch-gtk-win {
 }
 
 .display-tile.selected .display-tile-title {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .display-tile-sub {
@@ -453,6 +478,10 @@ window.arch-gtk-win {
     padding: 0 4px;
 }
 
+.section-title-box:first-child {
+    margin-top: 0;
+}
+
 .section-title-label {
     font-size: 15px;
     font-weight: bold;
@@ -460,7 +489,7 @@ window.arch-gtk-win {
 }
 
 .category-icon {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     margin-right: 8px;
     -gtk-icon-size: 18px;
 }
@@ -520,7 +549,7 @@ window.arch-gtk-win {
 
 .audio-vol-badge {
     background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     border: 1px solid color-mix(in srgb, var(--accent-bg-color) 30%, transparent);
     border-radius: 14px;
     padding: 4px 12px;
@@ -556,7 +585,7 @@ window.arch-gtk-win {
 .audio-mute-btn:hover {
     background-color: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
     border-color: color-mix(in srgb, var(--accent-bg-color) 35%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .audio-mute-btn.muted {
@@ -580,7 +609,7 @@ window.arch-gtk-win {
     min-height: 36px;
     border-radius: 10px;
     background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .audio-route-dropdown {
@@ -592,7 +621,7 @@ window.arch-gtk-win {
     font-weight: 800;
     letter-spacing: 0.5px;
     text-transform: uppercase;
-    color: color-mix(in srgb, var(--window-fg-color) 45%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 62%, transparent);
 }
 
 .monitor-tag-badge {
@@ -603,35 +632,60 @@ window.arch-gtk-win {
 }
 
 .monitor-tag-badge.system,
-.monitor-tag-badge.perf {
+.monitor-tag-badge.perf,
+.monitor-tag-badge.cpu {
     color: var(--cpu-badge-fg);
     background-color: var(--cpu-badge-bg);
     border: 1px solid color-mix(in srgb, var(--cpu-badge-fg) 40%, transparent);
 }
 
-.monitor-tag-badge.live,
-.monitor-tag-badge.energy {
+.monitor-tag-badge.gpu {
     color: var(--gpu-badge-fg);
     background-color: var(--gpu-badge-bg);
     border: 1px solid color-mix(in srgb, var(--gpu-badge-fg) 40%, transparent);
 }
 
+.monitor-tag-badge.thermal {
+    color: var(--thermal-badge-fg);
+    background-color: var(--thermal-badge-bg);
+    border: 1px solid color-mix(in srgb, var(--thermal-badge-fg) 40%, transparent);
+}
+
+.monitor-tag-badge.voltage {
+    color: var(--voltage-badge-fg);
+    background-color: var(--voltage-badge-bg);
+    border: 1px solid color-mix(in srgb, var(--voltage-badge-fg) 40%, transparent);
+}
+
+.monitor-tag-badge.live,
+.monitor-tag-badge.energy {
+    color: var(--live-badge-fg);
+    background-color: var(--live-badge-bg);
+    border: 1px solid color-mix(in srgb, var(--live-badge-fg) 40%, transparent);
+}
+
+.monitor-tag-badge.memory {
+    color: var(--memory-badge-fg);
+    background-color: var(--memory-badge-bg);
+    border: 1px solid color-mix(in srgb, var(--memory-badge-fg) 40%, transparent);
+}
+
 .monitor-value-label {
     font-size: 24px;
     font-weight: 900;
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     font-variant-numeric: tabular-nums;
 }
 
 .monitor-unit-label {
     font-size: 12px;
     font-weight: bold;
-    color: color-mix(in srgb, var(--window-fg-color) 40%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 58%, transparent);
     margin-bottom: 3px;
 }
 
 .monitor-icon {
-    color: color-mix(in srgb, var(--window-fg-color) 40%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 58%, transparent);
     margin-right: 6px;
     -gtk-icon-size: 16px;
 }
@@ -724,16 +778,23 @@ progressbar.mic-level-bar progress {
 
 .sidebar-nav-btn:hover,
 .sidebar-cat-btn:hover {
-    background-color: color-mix(in srgb, var(--window-fg-color) 5%, transparent);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
+    color: var(--accent-color);
+}
+
+.sidebar-nav-btn:hover .sidebar-row-icon,
+.sidebar-cat-btn:hover .sidebar-cat-icon {
+    color: var(--accent-color);
+    opacity: 1.0;
 }
 
 .sidebar-nav-btn.active {
     background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .sidebar-nav-btn.active .sidebar-row-icon {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     opacity: 1.0;
 }
 
@@ -748,12 +809,12 @@ progressbar.mic-level-bar progress {
 }
 
 .sidebar-cat-btn.has-active {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .sidebar-cat-icon {
     -gtk-icon-size: 18px;
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     opacity: 0.85;
 }
 
@@ -803,27 +864,33 @@ progressbar.mic-level-bar progress {
 }
 
 .sidebar-pinned-btn:hover {
-    background-color: color-mix(in srgb, var(--window-fg-color) 5%, transparent);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
+    color: var(--accent-color);
+}
+
+.sidebar-pinned-btn:hover .sidebar-row-icon {
+    color: var(--accent-color);
+    opacity: 1.0;
 }
 
 .sidebar-pinned-btn.active {
     background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .sidebar-pinned-btn.active .sidebar-row-icon {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     opacity: 1.0;
 }
 
 .sidebar-pinned-btn.search-match {
     background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
     border: 1px solid color-mix(in srgb, var(--accent-bg-color) 42%, transparent);
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
 }
 
 .sidebar-pinned-btn.search-match .sidebar-row-icon {
-    color: var(--accent-bg-color);
+    color: var(--accent-color);
     opacity: 1.0;
 }
 
